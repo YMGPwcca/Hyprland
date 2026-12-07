@@ -244,7 +244,7 @@ void CSpecialWorkspaceGesture::finish(bool close) {
         const auto CURR_MON_DIM   = MONITOR->m_specialDim->value();
         const auto CURR_MON_BLUR  = MONITOR->m_specialBlur->value();
 
-        MONITOR->setSpecialWorkspace(nullptr, false, true);
+        MONITOR->setSpecialWorkspace(nullptr, Monitor::WORKSPACE_CHANGE_PRESERVE_ANIMATION_POSITION);
 
         // A synchronous listener may have installed new external state while we closed ours.
         if (!MONITOR->m_enabled || MONITOR->m_activeSpecialWorkspace || WORKSPACE->m_monitor != MONITOR || WORKSPACE->visible())
