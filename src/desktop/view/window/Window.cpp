@@ -33,22 +33,21 @@
 #include "../../state/WindowFadeout.hpp"
 #include "../../state/WindowState.hpp"
 #include "../../history/WindowHistoryTracker.hpp"
-#include "../../../Compositor.hpp"
 #include "../../../render/decorations/CHyprGroupBarDecoration.hpp"
 #include "../../../config/ConfigValue.hpp"
-#include "../../../config/shared/actions/ConfigActions.hpp"
+#include "../../../actions/Actions.hpp"
 #include "../../../config/ConfigManager.hpp"
 #include "../../../config/shared/animation/AnimationTree.hpp"
 #include "../../../config/shared/workspace/WorkspaceRuleManager.hpp"
 #include "../../../state/MonitorState.hpp"
-#include "../../../state/WorkspaceState.hpp"
+#include "../../../state/workspace/State.hpp"
 #include "../../../state/workspace/Resolver.hpp"
 #include "../../../workspace/query/Query.hpp"
-#include "../../../managers/TokenManager.hpp"
+#include "../../../token/TokenManager.hpp"
 #include "../../../animation/AnimationManager.hpp"
-#include "../../../managers/ANRManager.hpp"
-#include "../../../managers/eventLoop/EventLoopManager.hpp"
-#include "../../../managers/eventLoop/EventLoopTimer.hpp"
+#include "../../../anr/ANRManager.hpp"
+#include "../../../eventLoop/EventLoopManager.hpp"
+#include "../../../eventLoop/EventLoopTimer.hpp"
 #include "../../../protocols/core/Compositor.hpp"
 #include "../../../protocols/core/Subcompositor.hpp"
 #include "../../../protocols/ContentType.hpp"
@@ -58,9 +57,9 @@
 #include "../../../render/Renderer.hpp"
 #include "../../../render/scene/SceneSelection.hpp"
 #include "../../../ipc/s2/S2.hpp"
-#include "../../../managers/input/InputManager.hpp"
+#include "../../../input/InputManager.hpp"
 #include "../../../pointer/PointerController.hpp"
-#include "../../../managers/fullscreen/FullscreenController.hpp"
+#include "../../../fullscreen/FullscreenController.hpp"
 #include "../../../layout/algorithm/Algorithm.hpp"
 #include "../../../layout/space/Space.hpp"
 #include "../../../layout/LayoutManager.hpp"
@@ -68,6 +67,8 @@
 #include "../../../layout/target/WindowGroupTarget.hpp"
 #include "../../../output/MonitorWindowTransaction.hpp"
 #include "../../../event/EventBus.hpp"
+#include "../../state/ViewState.hpp"
+#include "../../../output/Damage.hpp"
 
 #include <hyprutils/string/String.hpp>
 #include <hyprutils/string/Numeric.hpp>
@@ -97,10 +98,6 @@ static Layout::eRectCorner backendResizeEdgeToCorner(eBackendResizeEdge edge) {
 
     return Layout::CORNER_NONE;
 }
-
-//
-#define COMMA ,
-//
 
 PHLWINDOW CWindow::create(UP<IWindowBackend> backend) {
     if (!backend)
@@ -144,6 +141,7 @@ void CWindow::attachBackendListeners() {
     m_backendListeners.destroy           = m_backend->m_events.destroy.listen([this] { destroyWindow(); });
     m_backendListeners.surfaceChanged    = m_backend->m_events.surfaceChanged.listen([this](const auto& surface) { onSurfaceChanged(surface); });
     m_backendListeners.metadataChanged   = m_backend->m_events.metadataChanged.listen([this](const auto& metadata) { onUpdateMeta(metadata); });
+    m_backendListeners.traitsChanged     = m_backend->m_events.traitsChanged.listen([this] { onUpdateTraits(); });
     m_backendListeners.stateRequest      = m_backend->m_events.stateRequest.listen([this](const auto& request) { onUpdateState(request); });
     m_backendListeners.configureRequest  = m_backend->m_events.configureRequest.listen([this](const auto& box) { onConfigureRequest(box); });
     m_backendListeners.geometryChanged   = m_backend->m_events.geometryChanged.listen([this](const auto& box) { onGeometryChanged(box); });
@@ -171,11 +169,6 @@ SP<CWindow> CWindow::fromView(SP<IView> v) {
 
 CWindow::~CWindow() {
     m_swallowing->onDestroy();
-
-    if (Desktop::focusState()->window() == m_self) {
-        Desktop::focusState()->surface().reset();
-        Desktop::focusState()->window().reset();
-    }
 
     Event::bus()->m_events.window.destroy.emit(m_self);
     m_events.destroy.emit();
@@ -264,7 +257,7 @@ SBoxExtents CWindow::getFullWindowExtents() const {
 
     SBoxExtents maxExtents = {.topLeft = {BORDERSIZE + 2, BORDERSIZE + 2}, .bottomRight = {BORDERSIZE + 2, BORDERSIZE + 2}};
 
-    const auto  EXTENTS = g_pDecorationPositioner->getWindowDecorationExtents(m_self);
+    const auto  EXTENTS = Render::decorationPositioner()->getWindowDecorationExtents(m_self);
 
     maxExtents.topLeft.x = std::max(EXTENTS.topLeft.x, maxExtents.topLeft.x);
 
@@ -363,11 +356,11 @@ CBox CWindow::getWindowIdealBoundingBoxIgnoreReserved() {
 SBoxExtents CWindow::getWindowExtentsUnified(uint64_t properties) {
     SBoxExtents extents = {.topLeft = {0, 0}, .bottomRight = {0, 0}};
     if (properties & Desktop::View::RESERVED_EXTENTS)
-        extents.addExtents(g_pDecorationPositioner->getWindowDecorationReserved(m_self));
+        extents.addExtents(Render::decorationPositioner()->getWindowDecorationReserved(m_self));
     if (properties & Desktop::View::INPUT_EXTENTS)
-        extents.addExtents(g_pDecorationPositioner->getWindowDecorationExtents(m_self, true));
+        extents.addExtents(Render::decorationPositioner()->getWindowDecorationExtents(m_self, true));
     if (properties & FULL_EXTENTS)
-        extents.addExtents(g_pDecorationPositioner->getWindowDecorationExtents(m_self, false));
+        extents.addExtents(Render::decorationPositioner()->getWindowDecorationExtents(m_self, false));
 
     return extents;
 }
@@ -386,7 +379,7 @@ CBox CWindow::getWindowBoxUnified(uint64_t properties) {
 }
 
 SBoxExtents CWindow::getFullWindowReservedArea() {
-    return g_pDecorationPositioner->getWindowDecorationReserved(m_self);
+    return Render::decorationPositioner()->getWindowDecorationReserved(m_self);
 }
 
 void CWindow::updateToplevel() {
@@ -437,7 +430,7 @@ void CWindow::syncInitialWorkspaceToken(PHLWORKSPACE pWorkspace) {
     if (*PINITIALWSTRACKING != 2)
         return;
 
-    const auto TOKEN = g_pTokenManager->getToken(m_initialWorkspaceToken);
+    const auto TOKEN = Token::mgr()->getToken(m_initialWorkspaceToken);
     if (!TOKEN)
         return;
 
@@ -467,6 +460,7 @@ void CWindow::moveToWorkspace(PHLWORKSPACE pWorkspace) {
     m_workspace = pWorkspace;
     m_presentation->animateWorkspaceMove(OLDWORKSPACE, WASVISIBLE);
     updateFullscreenInputState();
+    updateSuspended();
     m_presentation->setFullscreenAlpha(isBlockedByFullscreen() ? 0.F : 1.F);
 
     m_presentation->setAnimationsToMove();
@@ -493,15 +487,15 @@ void CWindow::onUnmap() {
     static auto PINITIALWSTRACKING  = CConfigValue<Config::INTEGER>("misc:initial_workspace_tracking");
 
     if (!m_initialWorkspaceToken.empty()) {
-        const auto TOKEN = g_pTokenManager->getToken(m_initialWorkspaceToken);
+        const auto TOKEN = Token::mgr()->getToken(m_initialWorkspaceToken);
         if (TOKEN) {
             if (*PINITIALWSTRACKING == 2) {
                 // persistent token, but the first window got removed so the token is gone
                 try {
                     SInitialWorkspaceToken token = std::any_cast<SInitialWorkspaceToken>(TOKEN->m_data);
                     if (token.primaryOwner == m_self)
-                        g_pTokenManager->removeToken(TOKEN);
-                } catch (const std::bad_any_cast& e) { g_pTokenManager->removeToken(TOKEN); }
+                        Token::mgr()->removeToken(TOKEN);
+                } catch (const std::bad_any_cast& e) { Token::mgr()->removeToken(TOKEN); }
             }
         }
     }
@@ -564,7 +558,7 @@ void CWindow::onMap() {
             if (!m_isMapped || m_backend->traits().overrideRedirect)
                 return;
 
-            g_pEventLoopManager->doLater([this, self = m_self] {
+            EventLoop::mgr()->doLater([this, self = m_self] {
                 if (!self)
                     return;
 
@@ -611,14 +605,18 @@ void CWindow::setHidden(bool hidden) {
     if (hidden)
         m_events.hide.emit();
 
-    if (hidden && Desktop::focusState()->window() == m_self)
-        Desktop::focusState()->window().reset();
-
     setSuspended(hidden);
 }
 
 bool CWindow::isHidden() const {
     return m_hidden;
+}
+
+void CWindow::setPinned(bool pinned) {
+    if (pinned)
+        m_state |= WINDOW_STATE_PINNED;
+    else
+        m_state &= ~WINDOW_STATE_PINNED;
 }
 
 bool CWindow::shouldBlur() const {
@@ -723,6 +721,17 @@ void CWindow::setSuspended(bool suspend) {
 
     if (m_backend->setSuspended(suspend))
         m_suspended = suspend;
+}
+
+void CWindow::updateSuspended() {
+    if (!mapped())
+        return;
+
+    setSuspended(isHidden() || !m_workspace || !m_workspace->visible());
+}
+
+bool CWindow::isSuspended() const {
+    return m_suspended;
 }
 
 bool CWindow::clampWindowSize(const std::optional<Vector2D> minSize, const std::optional<Vector2D> maxSize) {
@@ -846,7 +855,7 @@ void CWindow::onUpdateState(const SBackendStateRequest& request) {
 void CWindow::requestClientFullscreen(const SClientFullscreenRequest& request) {
     // a client re-asserting fullscreen every frame (notably gamescope) would snap the window back the instant
     // the drag handler pulls it out of fullscreen, so ignore the request while this window is being dragged.
-    const auto  DRAGTARGET         = g_layoutManager->dragController()->target();
+    const auto  DRAGTARGET         = Layout::mgr()->dragController()->target();
     const bool  DRAGGINGTHISWINDOW = DRAGTARGET && DRAGTARGET->window() == m_self.lock();
     const bool  BACKEND_REQUEST    = request.origin == SClientFullscreenRequest::ORIGIN_BACKEND;
     const auto& SUPPRESSION        = m_fullscreenPolicy->requestSuppression();
@@ -939,6 +948,10 @@ void CWindow::onUpdateMeta(const SBackendMetadata& metadata) {
     }
 }
 
+void CWindow::onUpdateTraits() {
+    m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_CSD);
+}
+
 void CWindow::onSurfaceChanged(SP<CWLSurfaceResource> surface) {
     if (surface && !m_wlSurface->resource())
         m_wlSurface->assign(surface, m_self.lock());
@@ -958,13 +971,12 @@ void CWindow::onConfigureRequest(const CBox& box) {
         return;
     }
 
-    g_pHyprRenderer->damageWindow(m_self.lock());
+    Monitor::Damage::window(m_self.lock());
 
-    if (!m_target->floating() || Fullscreen::controller()->isFullscreen(m_self.lock()) || g_layoutManager->dragController()->target() == layoutTarget() ||
+    if (!m_target->floating() || Fullscreen::controller()->isFullscreen(m_self.lock()) || Layout::mgr()->dragController()->target() == layoutTarget() ||
         m_requestSuppression.x11ConfigureRequest) {
         sendWindowSize(true);
-        g_pInputManager->refocus();
-        g_pHyprRenderer->damageWindow(m_self.lock());
+        Monitor::Damage::window(m_self.lock());
         return;
     }
 
@@ -1003,7 +1015,7 @@ void CWindow::onConfigureRequest(const CBox& box) {
 
     m_fullscreenPolicy->setAllowedOverFullscreen(true);
 
-    g_pHyprRenderer->damageWindow(m_self.lock());
+    Monitor::Damage::window(m_self.lock());
 }
 
 void CWindow::warpCursor(bool force) {
@@ -1078,7 +1090,7 @@ void CWindow::deactivateGroupMembers() {
 }
 
 bool CWindow::isNotResponding() {
-    return g_pANRManager->isNotResponding(m_self.lock());
+    return ANR::mgr()->isNotResponding(m_self.lock());
 }
 
 bool CWindow::priorityFocus() {
@@ -1189,7 +1201,7 @@ void CWindow::mapWindow() {
         if (WINDOWENV.contains("HL_INITIAL_WORKSPACE_TOKEN")) {
             const auto SZTOKEN = WINDOWENV.at("HL_INITIAL_WORKSPACE_TOKEN");
             LOG(Log::DEBUG, "New window contains HL_INITIAL_WORKSPACE_TOKEN: {}", SZTOKEN);
-            const auto TOKEN = g_pTokenManager->getToken(SZTOKEN);
+            const auto TOKEN = Token::mgr()->getToken(SZTOKEN);
             if (TOKEN) {
                 // find workspace and use it
                 Desktop::View::SInitialWorkspaceToken WS = std::any_cast<Desktop::View::SInitialWorkspaceToken>(TOKEN->m_data);
@@ -1203,7 +1215,7 @@ void CWindow::mapWindow() {
                 }
 
                 if (*PINITIALWSTRACKING == 1) // one-shot token
-                    g_pTokenManager->removeToken(TOKEN);
+                    Token::mgr()->removeToken(TOKEN);
                 else if (*PINITIALWSTRACKING == 2) { // persistent
                     if (WS.primaryOwner.expired()) {
                         WS.primaryOwner = m_self.lock();
@@ -1216,8 +1228,8 @@ void CWindow::mapWindow() {
         }
     }
 
-    if (g_pInputManager->m_lastFocusOnLS) // waybar fix
-        g_pInputManager->releaseAllMouseButtons();
+    if (Input::mgr()->m_lastFocusOnLS) // waybar fix
+        Input::mgr()->releaseAllMouseButtons();
 
     // registers the animated vars and stuff
     onMap();
@@ -1258,7 +1270,7 @@ void CWindow::mapWindow() {
                     const auto PMONITORFROMID = m_monitor.lock();
 
                     if (m_monitor != PMONITOR && !monitorSilent) // NOLINTNEXTLINE
-                        Config::Actions::focusMonitor(PMONITORFROMID);
+                        Actions::focusMonitor(PMONITORFROMID);
 
                     PMONITOR = PMONITORFROMID;
 
@@ -1298,10 +1310,7 @@ void CWindow::mapWindow() {
         else
             m_state &= ~WINDOW_STATE_NO_INITIAL_FOCUS;
 
-        if (m_ruleApplicator->static_.pin.value_or(sc<bool>(m_state & WINDOW_STATE_PINNED)))
-            m_state |= WINDOW_STATE_PINNED;
-        else
-            m_state &= ~WINDOW_STATE_PINNED;
+        setPinned(m_ruleApplicator->static_.pin.value_or(sc<bool>(m_state & WINDOW_STATE_PINNED)));
 
         if (m_ruleApplicator->static_.fullscreenStateClient || m_ruleApplicator->static_.fullscreenStateInternal) {
             requestedFSState = Fullscreen::SFullscreenMode{
@@ -1358,7 +1367,7 @@ void CWindow::mapWindow() {
 
     // disallow tiled pinned
     if ((m_state & WINDOW_STATE_PINNED) && !m_target->floating())
-        m_state &= ~WINDOW_STATE_PINNED;
+        setPinned(false);
 
     CVarList2 WORKSPACEARGS = CVarList2(std::move(requestedWorkspace), 0, ' ', false, false);
 
@@ -1376,10 +1385,7 @@ void CWindow::mapWindow() {
             target = State::Workspace::resolver()->getWorkspaceTargetFromString(joined);
 
         if (target.valid()) {
-            auto pWorkspace = State::Workspace::state()->find(target);
-
-            if (!pWorkspace)
-                pWorkspace = State::Workspace::state()->create(target, m_monitor.lock(), false);
+            auto pWorkspace = State::Workspace::state()->findOrCreate(target, m_monitor.lock(), false);
 
             if (!pWorkspace) {
                 LOG(Log::ERR, "Failed to create requested workspace {}", joined);
@@ -1397,7 +1403,7 @@ void CWindow::mapWindow() {
                     if (pWorkspace->type() == Workspace::eWorkspaceType::SPECIAL && pWorkspace->m_monitor)
                         pWorkspace->m_monitor->setSpecialWorkspace(pWorkspace);
                     else if (PMONITOR->m_activeWorkspace != pWorkspace && !(m_state & WINDOW_STATE_NO_INITIAL_FOCUS)) // NOLINTNEXTLINE
-                        Config::Actions::changeWorkspace(pWorkspace);
+                        Actions::changeWorkspace(pWorkspace);
 
                     PMONITOR = Desktop::focusState()->monitor();
                 }
@@ -1417,7 +1423,7 @@ void CWindow::mapWindow() {
         const auto PMONITORFROMID = m_monitor.lock();
 
         if (m_monitor != PMONITOR) { // NOLINTNEXTLINE
-            Config::Actions::focusMonitor(PMONITORFROMID);
+            Actions::focusMonitor(PMONITORFROMID);
             PMONITOR = PMONITORFROMID;
         }
         m_workspace = PMONITOR->m_activeSpecialWorkspace ? PMONITOR->m_activeSpecialWorkspace : PMONITOR->m_activeWorkspace;
@@ -1449,7 +1455,7 @@ void CWindow::mapWindow() {
         // add to group if we are focused on one
         Desktop::focusState()->window()->grouping().group()->add(m_self.lock());
     } else
-        g_layoutManager->newTarget(m_target, m_workspace->space());
+        Layout::mgr()->newTarget(m_target, m_workspace->space());
 
     if (!m_grouping->group() && (m_grouping->rules() & GROUP_SET))
         CGroup::create({m_self});
@@ -1510,11 +1516,11 @@ void CWindow::mapWindow() {
     }
 
     if (!m_ruleApplicator->noFocus().valueOrDefault() && !(m_state & WINDOW_STATE_NO_INITIAL_FOCUS) && (!TRAITS.overrideRedirect || TRAITS.wantsFocus) && !workspaceSilent &&
-        !monitorSilent && (!PFORCEFOCUS || PFORCEFOCUS == m_self.lock()) && !g_pInputManager->isConstrained()) {
+        !monitorSilent && (!PFORCEFOCUS || PFORCEFOCUS == m_self.lock()) && !Input::mgr()->isConstrained()) {
 
         // don't steal pointer focus with X11 when buttons are held (e.g., during drags)
         // if the incoming window is an OR
-        if (!m_backend->isX11() || !g_pInputManager->hasHeldButtons() || !TRAITS.overrideRedirect)
+        if (!m_backend->isX11() || !Input::mgr()->hasHeldButtons() || !TRAITS.overrideRedirect)
             Desktop::focusState()->fullWindowFocus(m_self.lock(), FOCUS_REASON_NEW_WINDOW);
 
         m_presentation->alpha(WINDOW_ALPHA_ACTIVE)->setValueAndWarp(*PACTIVEALPHA);
@@ -1550,7 +1556,7 @@ void CWindow::mapWindow() {
     }
 
     // recheck idle inhibitors
-    g_pInputManager->recheckIdleInhibitorStatus();
+    Input::mgr()->recheckIdleInhibitorStatus();
 
     updateSurfaceScaleTransformDetails(true);
     m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_ALL);
@@ -1569,7 +1575,7 @@ void CWindow::mapWindow() {
     LOG(Log::DEBUG, "Map request dispatched, monitor {}, window pos: {:5j}, window size: {:5j}", PMONITOR->m_name, position(GEOMETRIC_GOAL), size(GEOMETRIC_GOAL));
 
     // apply data from default decos. Borders, shadows.
-    g_pDecorationPositioner->forceRecalcFor(m_self.lock());
+    Render::decorationPositioner()->forceRecalcFor(m_self.lock());
     m_presentation->updateDecorations();
     layoutTarget()->recalc();
 
@@ -1592,8 +1598,8 @@ void CWindow::mapWindow() {
         m_presentation->alpha(WINDOW_ALPHA_FULLSCREEN)->setValueAndWarp(0.f);
     }
 
-    if (g_pSeatManager->m_mouse.expired() || !g_pInputManager->isConstrained())
-        g_pInputManager->sendMotionEventsToFocused();
+    if (Seat::mgr()->m_mouse.expired() || !Input::mgr()->isConstrained())
+        Input::mgr()->sendMotionEventsToFocused();
 
     if (m_workspace)
         m_workspace->updateWindows();
@@ -1613,8 +1619,8 @@ void CWindow::captureCloseSnapshots() {
     const bool FOR_TRANSACTION = !m_target->floating() && m_monitor && m_monitor->m_windowTransaction && (*PTIMEOUT > 0 || m_monitor->m_windowTransaction->hasPendingChanges());
     const bool WANT_SNAPSHOT   = FOR_TRANSACTION || !m_ruleApplicator->noAnim().valueOrDefault();
     m_closeSnapshots           = SCloseSnapshots{
-        .monitor   = WANT_SNAPSHOT && g_pHyprRenderer->shouldRenderWindow(m_self.lock()) ? g_pHyprRenderer->makeSnapshotFB(m_self.lock()) : nullptr,
-        .workspace = WANT_SNAPSHOT ? g_pHyprRenderer->makeSnapshotFB(m_self.lock(), Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr,
+        .monitor   = WANT_SNAPSHOT && presentation().visible() ? Render::renderer()->makeSnapshotFB(m_self.lock()) : nullptr,
+        .workspace = WANT_SNAPSHOT ? Render::renderer()->makeSnapshotFB(m_self.lock(), Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr,
     };
 }
 
@@ -1696,18 +1702,18 @@ void CWindow::unmapWindow() {
         if (m_self.lock() == Desktop::focusState()->window())
             Desktop::focusState()->resetWindowFocus();
 
-        g_pInputManager->releaseAllMouseButtons();
+        Input::mgr()->releaseAllMouseButtons();
     }
 
-    if (layoutTarget() == g_layoutManager->dragController()->target())
-        g_layoutManager->endDragTarget();
+    if (layoutTarget() == Layout::mgr()->dragController()->target())
+        Layout::mgr()->endDragTarget();
 
     if (m_grouping->group())
         m_grouping->group()->remove(m_self.lock(), Math::DIRECTION_DEFAULT, CGroup::REMOVE_FROM_GROUP_REASON_UNMAP_WINDOW);
 
-    g_layoutManager->removeTarget(m_target);
+    Layout::mgr()->removeTarget(m_target);
 
-    g_pHyprRenderer->damageWindow(m_self.lock());
+    Monitor::Damage::window(m_self.lock());
 
     // do this after onWindowRemoved because otherwise it'll think the window is invalid
     m_isMapped = false;
@@ -1719,10 +1725,10 @@ void CWindow::unmapWindow() {
 
         if (!candidate) {
             if (*FOCUSONCLOSE == 1)
-                candidate = (Desktop::viewState()->hitTest().windowAt(g_pInputManager->getMouseCoordsInternal(),
+                candidate = (Desktop::viewState()->hitTest().windowAt(Input::mgr()->getMouseCoordsInternal(),
                                                                       Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING));
             else if (m_workspace) {
-                const auto CAND = g_layoutManager->getNextCandidate(m_workspace->space(), layoutTarget());
+                const auto CAND = Layout::mgr()->getNextCandidate(m_workspace->space(), layoutTarget());
                 if (CAND)
                     candidate = CAND->window();
             }
@@ -1745,9 +1751,9 @@ void CWindow::unmapWindow() {
         }
 
         if (!candidate && m_workspace && (m_workspace->getWindowCount() == 0 || PMONITOR->m_activeSpecialWorkspace))
-            g_pInputManager->refocus();
+            Input::mgr()->refocus();
 
-        g_pInputManager->sendMotionEventsToFocused();
+        Input::mgr()->sendMotionEventsToFocused();
 
         // CWindow::onUnmap will remove this window's active status, but we can't really do it above.
         if (m_self.lock() == Desktop::focusState()->window() || !Desktop::focusState()->window()) {
@@ -1774,7 +1780,7 @@ void CWindow::unmapWindow() {
     Desktop::fadingOutState()->add(CWindowFadeout::create(m_self.lock(), SNAPSHOTS->monitor, FADEOUTALPHA, SNAPSHOTS->workspace));
 
     // recheck idle inhibitors
-    g_pInputManager->recheckIdleInhibitorStatus();
+    Input::mgr()->recheckIdleInhibitorStatus();
 
     // force report all sizes (QT sometimes has an issue with this)
     if (m_workspace)
@@ -1797,7 +1803,7 @@ void CWindow::commitWindow(bool initialCommit) {
                 && !m_backend->parent()                                               // no parents
                 && !suggestsFloat(true)                                               // should not be floated
             ?
-            g_layoutManager->predictSizeForNewTiledTarget().value_or(Vector2D{}) :
+            Layout::mgr()->predictSizeForNewTiledTarget().value_or(Vector2D{}) :
             Vector2D{};
 
         LOG(Log::DEBUG, "Layout predicts size {} for {}", predSize, m_self.lock());
@@ -1815,7 +1821,7 @@ void CWindow::commitWindow(bool initialCommit) {
     if (!m_backend->isX11() && !Fullscreen::controller()->isFullscreen(m_self.lock()) && m_target->floating()) {
         const auto HINTS = m_backend->geometryHints(eBackendState::BACKEND_STATE_CURRENT);
         if (clampWindowSize(HINTS.minSize, HINTS.maxSize))
-            g_pHyprRenderer->damageWindow(m_self.lock());
+            Monitor::Damage::window(m_self.lock());
     }
 
     if (!m_workspace->visible())
@@ -1825,7 +1831,7 @@ void CWindow::commitWindow(bool initialCommit) {
     const bool HADDAMAGE = !wlSurface()->resource()->m_current.damage.empty() || !wlSurface()->resource()->m_current.bufferDamage.empty();
 
     const auto POSITION = position(GEOMETRIC_CURRENT);
-    g_pHyprRenderer->damageSurface(wlSurface()->resource(), POSITION.x, POSITION.y, 1.0 / m_backend->surfaceScale());
+    Monitor::Damage::surface(wlSurface()->resource(), POSITION.x, POSITION.y, 1.0 / m_backend->surfaceScale());
 
     if (!m_backend->isX11()) {
         subsurfaceHead()->recheckDamageForSubsurfaces();
@@ -1847,7 +1853,7 @@ void CWindow::tearOnSurfaceCommit(SP<CWLSurfaceResource> surface, bool hadDamage
         PMONITOR->m_tearingState.frameScheduledWhileBusy = true;
     else {
         PMONITOR->m_tearingState.nextRenderTorn = true;
-        g_pHyprRenderer->renderMonitor(PMONITOR);
+        Render::renderer()->renderMonitor(PMONITOR);
     }
 }
 
@@ -1857,16 +1863,14 @@ void CWindow::destroyWindow() {
     m_stateTracker->stop();
     m_swallowing->onDestroy();
 
-    if (m_self.lock() == Desktop::focusState()->window()) {
-        Desktop::focusState()->window().reset();
-        Desktop::focusState()->surface().reset();
-    }
+    if (m_self.lock() == Desktop::focusState()->window())
+        Desktop::focusState()->resetWindowFocus();
 
     wlSurface()->unassign();
 
     m_backendListeners = {};
 
-    g_layoutManager->removeTarget(m_target);
+    Layout::mgr()->removeTarget(m_target);
 
     Desktop::windowState()->removeSafe(m_self.lock());
 }
@@ -1896,23 +1900,23 @@ void CWindow::onActivationRequest() {
 }
 
 void CWindow::onMoveRequest() {
-    if (!m_isMapped || isHidden() || g_layoutManager->dragController()->target())
+    if (!m_isMapped || isHidden() || Layout::mgr()->dragController()->target())
         return;
 
     if (m_ruleApplicator->noXdgDrags().valueOrDefault())
         return;
 
-    g_layoutManager->beginDragTarget(layoutTarget(), MBIND_MOVE, std::nullopt, true);
+    Layout::mgr()->beginDragTarget(layoutTarget(), MBIND_MOVE, std::nullopt, true);
 }
 
 void CWindow::onResizeRequest(eBackendResizeEdge edge) {
-    if (!m_isMapped || isHidden() || g_layoutManager->dragController()->target())
+    if (!m_isMapped || isHidden() || Layout::mgr()->dragController()->target())
         return;
 
     if (m_ruleApplicator->noXdgDrags().valueOrDefault())
         return;
 
-    g_layoutManager->beginDragTarget(layoutTarget(), MBIND_RESIZE, backendResizeEdgeToCorner(edge), true);
+    Layout::mgr()->beginDragTarget(layoutTarget(), MBIND_RESIZE, backendResizeEdgeToCorner(edge), true);
 }
 
 void CWindow::onGeometryChanged(const CBox& box) {
@@ -1934,14 +1938,14 @@ void CWindow::unmanagedSetGeometry(const CBox& box) {
 
     if (Fullscreen::controller()->isFullscreen(m_self.lock()) || !m_target->floating()) {
         sendWindowSize(true);
-        g_pHyprRenderer->damageWindow(m_self.lock());
+        Monitor::Damage::window(m_self.lock());
         return;
     }
 
     if (abs(std::floor(POS.x) - box.x) > 2 || abs(std::floor(POS.y) - box.y) > 2 || abs(std::floor(SIZ.x) - box.w) > 2 || abs(std::floor(SIZ.y) - box.h) > 2) {
         LOG(Log::DEBUG, "Unmanaged window {} requests geometry update to {:j} {:j}", m_self.lock(), box.pos(), box.size());
 
-        g_pHyprRenderer->damageWindow(m_self.lock());
+        Monitor::Damage::window(m_self.lock());
 
         acknowledgeClientGeometry(box);
         layoutTarget()->setPositionGlobal(box, Layout::TARGET_UPDATE_NO_CLIENT_CONFIGURE);
@@ -1953,7 +1957,7 @@ void CWindow::unmanagedSetGeometry(const CBox& box) {
 
         Desktop::windowState()->raise(m_self.lock());
         m_presentation->updateDecorations();
-        g_pHyprRenderer->damageWindow(m_self.lock());
+        Monitor::Damage::window(m_self.lock());
     }
 }
 
@@ -1991,7 +1995,7 @@ bool CWindow::isFloating() const {
 bool CWindow::cantLockCursor() const {
     // a window being interactively moved or resized ignores its pointer lock. the lock would otherwise warp
     // the cursor back to the constraint hint every frame, so the window could never be dragged (e.g. gamescope).
-    if (const auto DRAG = g_layoutManager->dragController()->target(); DRAG && DRAG->window() == m_self)
+    if (const auto DRAG = Layout::mgr()->dragController()->target(); DRAG && DRAG->window() == m_self)
         return true;
 
     return m_target->cantLockCursor();

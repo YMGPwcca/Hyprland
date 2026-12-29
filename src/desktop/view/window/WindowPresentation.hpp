@@ -11,7 +11,7 @@
 #include "../../types/MultiAnimatedVariable.hpp"
 #include "../animationControllers/WindowAnimationController.hpp"
 #include "FloatingOffset.hpp"
-#include "../../../managers/fullscreen/FullscreenPresentation.hpp"
+#include "../../../fullscreen/FullscreenPresentation.hpp"
 
 class CHyprBorderDecoration;
 class CHyprDropShadowDecoration;
@@ -83,9 +83,12 @@ namespace Desktop::View {
         void                                              discardPendingState();
         void                                              animateWorkspaceMove(PHLWORKSPACE source, bool wasVisible);
         Math::SCornerRadii                                rounding();
+        Math::SCornerRadii                                surfaceRounding(); // rounding(), without the corners covered by decorations inside the border
         float                                             roundingPower();
         bool                                              isInCurvedCorner(double x, double y);
-        bool                                              visibleOnMonitor(PHLMONITOR monitor);
+        bool                                              intersectsMonitor(PHLMONITOR monitor);
+        bool                                              visibleOn(PHLMONITOR pMonitor) const; // presented on the monitor right now, including animations
+        bool                                              visible() const;                      // presented anywhere. Coarser than visibleOn: no geometry or alpha checks
 
         float                                             dimPercent() const;
         void                                              setDimPercent(float percent);

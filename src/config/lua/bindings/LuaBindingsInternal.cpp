@@ -4,15 +4,16 @@
 
 #include "../../../desktop/rule/windowRule/WindowRule.hpp"
 #include "../../../state/MonitorState.hpp"
-#include "../../../state/WorkspaceState.hpp"
+#include "../../../state/workspace/State.hpp"
 #include "../../../state/workspace/Resolver.hpp"
 #include "../../../workspace/query/Query.hpp"
+#include "../../../desktop/state/ViewState.hpp"
 
 using namespace Config;
 using namespace Config::Lua;
 using namespace Config::Lua::Bindings;
 
-namespace CA = Config::Actions;
+namespace CA = Actions;
 
 namespace {
     constexpr const char* LUA_WINDOW_MT    = "HL.Window";

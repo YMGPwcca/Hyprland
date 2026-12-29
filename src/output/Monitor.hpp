@@ -1,11 +1,9 @@
 #pragma once
 
 #include "../defines.hpp"
-#include <stack>
 #include <vector>
 #include "../SharedDefs.hpp"
 #include "../helpers/MiscFunctions.hpp"
-#include "../helpers/WLClasses.hpp"
 #include <array>
 #include <span>
 #include "../helpers/AnimatedVariable.hpp"
@@ -14,10 +12,8 @@
 #include "IMonitorQueryable.hpp"
 #include "MonitorTypes.hpp"
 
-#include <xf86drmMode.h>
 #include "MonitorZoomController.hpp"
 #include "../render/Texture.hpp"
-#include "../render/Framebuffer.hpp"
 #include "MonitorResources.hpp"
 #include "../helpers/time/Timer.hpp"
 #include "../helpers/math/Math.hpp"
@@ -35,12 +31,16 @@
 #include "../config/shared/monitor/MonitorRule.hpp"
 
 class CSyncTimeline;
-class CEventLoopTimer;
+class CWLSurfaceResource;
+namespace EventLoop {
+    class CEventLoopTimer;
+}
 
 namespace Monitor {
     class CMonitorResources;
     class CMonitorFrameScheduler;
     class COutputCommitCoordinator;
+    class CMonitorColorController;
     class CMonitorWindowTransaction;
     class CMonitor;
 
@@ -78,7 +78,6 @@ namespace Monitor {
 
         Vector2D                    m_position         = Vector2D(-1, -1); // means unset
         Vector2D                    m_xwaylandPosition = Vector2D(-1, -1); // means unset
-        Config::eAutoDirs           m_autoDir          = Config::DIR_AUTO_NONE;
         Vector2D                    m_size             = Vector2D(0, 0);
         Vector2D                    m_pixelSize        = Vector2D(0, 0);
         Vector2D                    m_transformedSize  = Vector2D(0, 0);
@@ -86,14 +85,11 @@ namespace Monitor {
         MONITORID                   m_id                     = MONITOR_INVALID;
         PHLWORKSPACE                m_activeWorkspace        = nullptr;
         PHLWORKSPACE                m_activeSpecialWorkspace = nullptr;
-        float                       m_setScale               = 1; // scale set by cfg
         float                       m_scale                  = 1; // real scale
 
         std::string                 m_name             = "";
         std::string                 m_description      = "";
         std::string                 m_shortDescription = "";
-
-        drmModeModeInfo             m_customDrmMode = {};
 
         Desktop::CReservedArea      m_reservedArea;
 
@@ -107,11 +103,9 @@ namespace Monitor {
         wl_output_transform         m_transform       = WL_OUTPUT_TRANSFORM_NORMAL;
         float                       m_xwaylandScale   = 1.f;
 
-        std::optional<Vector2D>     m_forceSize;
         SP<Aquamarine::SOutputMode> m_currentMode;
         SP<Aquamarine::CSwapchain>  m_cursorSwapchain;
-        uint32_t                    m_drmFormat     = DRM_FORMAT_INVALID;
-        uint32_t                    m_prevDrmFormat = DRM_FORMAT_INVALID;
+        uint32_t                    m_drmFormat = DRM_FORMAT_INVALID;
 
         CMonitorZoomController      m_zoomController;
 
@@ -127,12 +121,9 @@ namespace Monitor {
         bool                        m_createdByUser    = false;
         bool                        m_isUnsafeFallback = false;
 
-        SP<CEventLoopTimer>         m_dpmsRetryTimer;
-
         bool                        m_pendingFrame    = false; // if we schedule a frame during rendering, reschedule it after
         bool                        m_renderingActive = false;
 
-        bool                        m_ratsScheduled = false;
         CTimer                      m_lastPresentationTimer;
 
         bool                        m_isBeingLeased = false;
@@ -149,6 +140,7 @@ namespace Monitor {
 
         UP<CMonitorFrameScheduler>     m_frameScheduler;
         UP<COutputCommitCoordinator>   m_commitCoordinator;
+        UP<CMonitorColorController>    m_colorController;
         UP<CMonitorWindowTransaction>  m_windowTransaction;
 
         // mirroring
@@ -156,8 +148,7 @@ namespace Monitor {
         std::vector<PHLMONITORREF> m_mirrors;
 
         // ctm
-        Mat3x3 m_ctm        = Mat3x3::identity();
-        bool   m_ctmUpdated = false;
+        Mat3x3 m_ctm = Mat3x3::identity();
 
         // for tearing
         PHLWINDOWREF m_solitaryClient;
@@ -174,8 +165,6 @@ namespace Monitor {
 
         // for dpms off anim
         PHLANIMVAR<float> m_dpmsBlackOpacity;
-        bool              m_pendingDpmsAnimation        = false;
-        int               m_pendingDpmsAnimationCounter = 0;
 
         PHLANIMVAR<float> m_cursorZoom;
 
@@ -184,8 +173,6 @@ namespace Monitor {
 
         // for initial zoom anim
         PHLANIMVAR<float> m_zoomAnimProgress;
-        CTimer            m_newMonitorAnimTimer;
-        int               m_zoomAnimFrameCounter = 0;
 
         struct {
             bool canTear         = false;
@@ -213,21 +200,22 @@ namespace Monitor {
         enum eDSBlockReason : uint16_t {
             DS_OK = 0,
 
-            DS_BLOCK_UNKNOWN   = (1 << 0),
-            DS_BLOCK_USER      = (1 << 1),
-            DS_BLOCK_WINDOWED  = (1 << 2),
-            DS_BLOCK_CONTENT   = (1 << 3),
-            DS_BLOCK_MIRROR    = (1 << 4),
-            DS_BLOCK_RECORD    = (1 << 5),
-            DS_BLOCK_SW        = (1 << 6),
-            DS_BLOCK_CANDIDATE = (1 << 7),
-            DS_BLOCK_SURFACE   = (1 << 8),
-            DS_BLOCK_TRANSFORM = (1 << 9),
-            DS_BLOCK_DMA       = (1 << 10),
-            DS_BLOCK_FAILED    = (1 << 11),
-            DS_BLOCK_CM        = (1 << 12),
+            DS_BLOCK_UNKNOWN         = (1 << 0),
+            DS_BLOCK_USER            = (1 << 1),
+            DS_BLOCK_WINDOWED        = (1 << 2),
+            DS_BLOCK_CONTENT         = (1 << 3),
+            DS_BLOCK_MIRROR          = (1 << 4),
+            DS_BLOCK_RECORD          = (1 << 5),
+            DS_BLOCK_SW              = (1 << 6),
+            DS_BLOCK_CANDIDATE       = (1 << 7),
+            DS_BLOCK_SURFACE         = (1 << 8),
+            DS_BLOCK_TRANSFORM       = (1 << 9),
+            DS_BLOCK_DMA             = (1 << 10),
+            DS_BLOCK_FAILED          = (1 << 11),
+            DS_BLOCK_CM              = (1 << 12),
+            DS_BLOCK_NO_SCREEN_SHARE = (1 << 13),
 
-            DS_CHECKS_COUNT = 13,
+            DS_CHECKS_COUNT = 14,
         };
 
         // keep in sync with socket1 output
@@ -273,13 +261,15 @@ namespace Monitor {
         };
 
         // methods
-        void         onConnect(bool noRule);
-        void         onDisconnect(bool destroy = false);
-        void         applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdrEotf);
-        void         addDamage(const pixman_region32_t* rg);
-        void         addDamage(const CRegion& rg);
-        void         addDamage(const CBox& box);
-        void         scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason = Aquamarine::IOutput::AQ_SCHEDULE_CLIENT_UNKNOWN);
+        void onConnect(bool noRule);
+        void onDisconnect(bool destroy = false);
+        void applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdrEotf);
+        void addDamage(const pixman_region32_t* rg);
+        void addDamage(const CRegion& rg);
+        void addDamage(const CBox& box);
+        void scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason = Aquamarine::IOutput::AQ_SCHEDULE_CLIENT_UNKNOWN);
+        // makes sure at least the next n frames are fully rendered
+        void         requestFullFrames(int n);
         bool         shouldSkipScheduleFrameOnMouseEvent();
         void         setMirror(const std::string&);
         bool         isMirror();
@@ -355,6 +345,8 @@ namespace Monitor {
 
         std::optional<NColorManagement::PImageDescription>          getFSImageDescription();
         std::optional<NColorManagement::PImageDescription>          getAutoHDRImageDescription(const SP<CWLSurfaceResource>& surface);
+        NCMType::eCMType                                            getAutoHDRType();
+        bool                                                        prefersHDRFor(PHLWINDOW window);
 
         NColorManagement::SPCPRimaries                              getMasteringPrimaries();
         NColorManagement::SImageDescription::SPCMasteringLuminances getMasteringLuminances();
@@ -367,23 +359,9 @@ namespace Monitor {
         bool                                canNoShaderCM(bool forDSmode = false);
         bool                                doesNoShaderCM();
 
-        bool                                m_enabled             = false;
-        bool                                m_renderingInitPassed = false;
-
-        PHLWINDOWREF                        m_previousFSWindow;
-        PHLWINDOWREF                        m_autoHDRWindow;
-        bool                                m_needsHDRupdate         = false;
-        bool                                m_hdrMetadataFromSurface = false;
-        PHLWINDOWREF                        m_hdrMetadataWindow;
-
-        std::optional<dev_t>                m_cachedAllocatorDRMDev;
-        std::optional<dev_t>                m_cachedCompositorDRMDev;
-        int                                 m_cachedAllocatorDRMFD  = -1;
-        int                                 m_cachedCompositorDRMFD = -1;
-        std::optional<bool>                 m_cachedSameGPU;
+        bool                                m_enabled = false;
 
         NColorManagement::PImageDescription m_imageDescription = NColorManagement::CImageDescription::from(NColorManagement::SImageDescription{});
-        bool                                m_noShaderCTM      = false; // sets drm CTM, restore needed
 
         bool                                m_blurFBDirty        = true;
         bool                                m_blurFBShouldRender = false;
@@ -401,22 +379,39 @@ namespace Monitor {
         WP<Monitor::CMonitorResources>      resources();
 
       private:
-        void                updateMatrix();
-        Mat3x3              m_projMatrix;
-        Mat3x3              m_projOutputMatrix;
+        std::optional<Vector2D> m_forceSize;
+        uint32_t                m_prevDrmFormat        = DRM_FORMAT_INVALID;
+        bool                    m_renderingInitPassed  = false;
+        int                     m_zoomAnimFrameCounter = 0;
 
-        void                setSpecialWorkspaceVisualState(bool active);
-        void                commitDPMSState(bool state);
-        void                scheduleModeRetry();
-        void                clearModeRetry();
-        void                updateVCGTRamps();
-        void                onImageDescriptionChanged();
-        bool                trySetFormat(std::span<const uint32_t> formats);
+        // dpms
+        SP<EventLoop::CEventLoopTimer> m_dpmsRetryTimer;
+        bool                           m_pendingDpmsAnimation        = false;
+        int                            m_pendingDpmsAnimationCounter = 0;
 
-        bool                m_doneScheduled  = false;
-        bool                m_vcgtRampsSet   = false;
-        int                 m_modeRetryCount = 0;
-        SP<CEventLoopTimer> m_modeRetryTimer;
+        // gpu topology cache
+        std::optional<dev_t>           m_cachedAllocatorDRMDev;
+        std::optional<dev_t>           m_cachedCompositorDRMDev;
+        int                            m_cachedAllocatorDRMFD  = -1;
+        int                            m_cachedCompositorDRMFD = -1;
+        std::optional<bool>            m_cachedSameGPU;
+
+        void                           updateMatrix();
+        Mat3x3                         m_projMatrix;
+        Mat3x3                         m_projOutputMatrix;
+
+        void                           setSpecialWorkspaceVisualState(bool active);
+        void                           commitDPMSState(bool state);
+        void                           scheduleModeRetry();
+        void                           clearModeRetry();
+        void                           updateVCGTRamps();
+        void                           onImageDescriptionChanged();
+        bool                           trySetFormat(std::span<const uint32_t> formats);
+
+        bool                           m_doneScheduled  = false;
+        bool                           m_vcgtRampsSet   = false;
+        int                            m_modeRetryCount = 0;
+        SP<EventLoop::CEventLoopTimer> m_modeRetryTimer;
 
         // Resources
         UP<Monitor::CMonitorResources> m_resources;

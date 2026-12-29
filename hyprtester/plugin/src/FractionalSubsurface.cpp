@@ -9,6 +9,7 @@
 #include <src/render/Context.hpp>
 #include <src/render/OpenGL.hpp>
 #include <src/render/Renderer.hpp>
+#include <src/output/Damage.hpp>
 #include <src/render/gl/GLFramebuffer.hpp>
 
 #include <array>
@@ -30,8 +31,8 @@ static SP<SEdgeProbe> g_probe;
 
 static std::string    sampleEdges(const SEdgeProbe& probe, bool red) {
     // The output retains undamaged pixels; the scene work buffer is cleared each frame.
-    const Render::GL::CFramebufferBindingGuard bindings{Render::GL::g_pHyprOpenGL};
-    Render::GL::g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, probe.framebuffer->getFBID());
+    const Render::GL::CFramebufferBindingGuard bindings{Render::GL::gl()};
+    Render::GL::gl()->bindFramebuffer(GL_READ_FRAMEBUFFER, probe.framebuffer->getFBID());
     const auto&                   content = probe.content;
     const std::array<Vector2D, 4> POINTS  = {{
         {content.x + content.w - 1, content.y + content.h / 2},
@@ -92,7 +93,7 @@ static int arm(lua_State* L) {
     });
     // Trigger a frame without repainting the sampled edges: partial-update tests must
     // read what the client's own damage actually refreshed in the retained framebuffer.
-    g_pHyprRenderer->damageBox(CBox{MONITOR->m_position, {1, 1}});
+    Monitor::Damage::box(CBox{MONITOR->m_position, {1, 1}});
     return 0;
 }
 

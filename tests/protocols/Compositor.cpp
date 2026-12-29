@@ -4,10 +4,12 @@
 #include <config/shared/inotify/ConfigWatcher.hpp>
 #include <config/supplementary/jeremy/Jeremy.hpp>
 #include <event/EventBus.hpp>
-#include <managers/eventLoop/EventLoopManager.hpp>
+#include <seat/SeatManager.hpp>
+#include <eventLoop/EventLoopManager.hpp>
 #include <pointer/PointerManager.hpp>
 #include <protocols/InputMethodV2.hpp>
 #include <protocols/PresentationTime.hpp>
+#include <protocols/Viewporter.hpp>
 #include <protocols/core/Compositor.hpp>
 #include <protocols/core/Seat.hpp>
 #include <protocols/core/Subcompositor.hpp>
@@ -80,23 +82,25 @@ class CSurfaceCommitTest : public ::testing::Test {
         ASSERT_NE(m_client, nullptr);
         server.take();
 
-        m_previousCompositor     = std::move(g_pCompositor);
-        m_previousEventLoop      = std::move(g_pEventLoopManager);
+        m_previousCompositor     = std::move(Core::compositor());
+        m_previousEventLoop      = std::move(EventLoop::mgr());
         m_previousMonitorState   = std::move(State::monitorState());
         m_previousEventBus       = std::move(Event::bus());
         m_previousPresentation   = std::move(PROTO::presentation);
         m_previousCoreCompositor = std::move(PROTO::compositor);
         m_previousSubcompositor  = std::move(PROTO::subcompositor);
+        m_previousViewporter     = std::move(PROTO::viewport);
         m_installedGlobals       = true;
 
-        Event::bus()               = makeUnique<Event::CEventBus>();
-        State::monitorState()      = makeUnique<State::CMonitorStateTracker>();
-        g_pCompositor              = makeUnique<CCompositor>(true);
-        g_pCompositor->m_wlDisplay = m_display.get();
-        g_pEventLoopManager        = makeUnique<CEventLoopManager>(m_display.get(), wl_display_get_event_loop(m_display.get()));
-        PROTO::presentation        = makeUnique<CPresentationProtocol>(&wp_presentation_interface, 2, "surface-commit-test");
-        PROTO::compositor          = makeUnique<CWLCompositorProtocol>(&wl_compositor_interface, 6, "surface-commit-test-compositor");
-        PROTO::subcompositor       = makeUnique<CWLSubcompositorProtocol>(&wl_subcompositor_interface, 1, "surface-commit-test-subcompositor");
+        Event::bus()                    = makeUnique<Event::CEventBus>();
+        State::monitorState()           = makeUnique<State::CMonitorStateTracker>();
+        Core::compositor()              = makeUnique<Core::CCompositor>(true);
+        Core::compositor()->m_wlDisplay = m_display.get();
+        EventLoop::mgr()                = makeUnique<EventLoop::CEventLoopManager>(m_display.get(), wl_display_get_event_loop(m_display.get()));
+        PROTO::presentation             = makeUnique<CPresentationProtocol>(&wp_presentation_interface, 2, "surface-commit-test");
+        PROTO::compositor               = makeUnique<CWLCompositorProtocol>(&wl_compositor_interface, 6, "surface-commit-test-compositor");
+        PROTO::subcompositor            = makeUnique<CWLSubcompositorProtocol>(&wl_subcompositor_interface, 1, "surface-commit-test-subcompositor");
+        PROTO::viewport                 = makeUnique<CViewporterProtocol>(&wp_viewporter_interface, 1, "surface-commit-test-viewporter");
     }
 
     void TearDown() override {
@@ -105,11 +109,12 @@ class CSurfaceCommitTest : public ::testing::Test {
         if (!m_installedGlobals)
             return;
 
+        PROTO::viewport       = std::move(m_previousViewporter);
         PROTO::subcompositor  = std::move(m_previousSubcompositor);
         PROTO::compositor     = std::move(m_previousCoreCompositor);
         PROTO::presentation   = std::move(m_previousPresentation);
-        g_pEventLoopManager   = std::move(m_previousEventLoop);
-        g_pCompositor         = std::move(m_previousCompositor);
+        EventLoop::mgr()      = std::move(m_previousEventLoop);
+        Core::compositor()    = std::move(m_previousCompositor);
         State::monitorState() = std::move(m_previousMonitorState);
         Event::bus()          = std::move(m_previousEventBus);
     }
@@ -142,6 +147,19 @@ class CSurfaceCommitTest : public ::testing::Test {
             subsurface,
             id,
         };
+    }
+
+    uint32_t viewport(SP<CWLSurfaceResource> surface) {
+        const auto managerID = m_nextID++;
+        PROTO::viewport->bindManager(m_client, nullptr, 1, managerID);
+        const auto id = m_nextID++;
+        request(managerID, 1, {id, surface->id()});
+        return id;
+    }
+
+    void setSource(uint32_t id, int x, int y, int width, int height) {
+        const auto fixed = [](int v) { return sc<uint32_t>(wl_fixed_from_int(v)); };
+        request(id, 1, {fixed(x), fixed(y), fixed(width), fixed(height)});
     }
 
     void request(uint32_t id, uint32_t opcode, std::initializer_list<uint32_t> args = {}) {
@@ -181,13 +199,14 @@ class CSurfaceCommitTest : public ::testing::Test {
     std::unique_ptr<wl_display, decltype(&wl_display_destroy)> m_display{nullptr, wl_display_destroy};
     CFileDescriptor                                            m_socket;
     bool                                                       m_installedGlobals = false;
-    UP<CCompositor>                                            m_previousCompositor;
-    UP<CEventLoopManager>                                      m_previousEventLoop;
+    UP<Core::CCompositor>                                      m_previousCompositor;
+    UP<EventLoop::CEventLoopManager>                           m_previousEventLoop;
     UP<State::CMonitorStateTracker>                            m_previousMonitorState;
     UP<Event::CEventBus>                                       m_previousEventBus;
     UP<CPresentationProtocol>                                  m_previousPresentation;
     UP<CWLCompositorProtocol>                                  m_previousCoreCompositor;
     UP<CWLSubcompositorProtocol>                               m_previousSubcompositor;
+    UP<CViewporterProtocol>                                    m_previousViewporter;
 };
 
 TEST_F(CSurfaceCommitTest, NullBufferAfterRoleRemovalAllowsEmptyInitialCommit) {
@@ -227,6 +246,63 @@ TEST_F(CSurfaceCommitTest, ColorRepresentationOnlyCommitReselectsTexture) {
     EXPECT_EQ(surf->m_current.texture, buf->m_texture);
 }
 
+TEST_F(CSurfaceCommitTest, ViewportOnlyCommitResizesInputRegion) {
+    auto       surf = surface();
+    const auto id   = viewport(surf);
+    request(id, 2, {8, 8});
+    commit(surf);
+    EXPECT_TRUE(surf->m_current.effectiveInputRegion().empty());
+    attach(surf, buffer());
+    surf->map();
+    ASSERT_EQ(surf->m_current.size, Vector2D(8, 8));
+
+    request(id, 2, {32, 24});
+    commit(surf);
+    EXPECT_TRUE(surf->m_current.effectiveInputRegion().containsPoint({24, 20}));
+
+    request(id, 0);
+    commit(surf);
+    EXPECT_FALSE(surf->m_current.viewport.hasDestination);
+    EXPECT_EQ(surf->m_current.size, Vector2D(16, 16));
+}
+
+TEST_F(CSurfaceCommitTest, ViewportSourceOnlyCommitCropsInputRegion) {
+    auto       surf = surface();
+    const auto id   = viewport(surf);
+    attach(surf, buffer());
+    surf->map();
+
+    setSource(id, 4, 2, 12, 8);
+    commit(surf);
+    EXPECT_EQ(surf->m_current.size, Vector2D(12, 8));
+    EXPECT_EQ(surf->m_current.effectiveInputRegion().getExtents(), CBox(0, 0, 12, 8));
+}
+
+TEST_F(CSurfaceCommitTest, ViewportSourceOnlyCommitRejectsOutOfBoundsCrop) {
+    auto       surf = surface();
+    const auto id   = viewport(surf);
+    attach(surf, buffer());
+    surf->map();
+
+    setSource(id, 6, 2, 12, 8);
+    commit(surf);
+    expectProtocolError(id, WP_VIEWPORT_ERROR_BAD_VALUE);
+}
+
+TEST_F(CSurfaceCommitTest, QueuedBufferUsesLastCommittedViewport) {
+    auto       surf     = surface();
+    const auto id       = viewport(surf);
+    auto       listener = surf->m_events.stateCommit.listen([&](auto state) {
+        if (state->buffer)
+            surf->m_stateQueue.lock(state, LOCK_REASON_FIFO);
+    });
+    attach(surf, buffer());
+    request(id, 2, {32, 24});
+    commit(surf);
+    surf->m_stateQueue.unlockFirst(LOCK_REASON_FIFO);
+    EXPECT_EQ(surf->m_current.size, Vector2D(32, 24));
+}
+
 TEST_F(CSurfaceCommitTest, SynchronizedNullBufferUnmapsOnlyOnParentCommit) {
     auto parent = surface(), child = surface();
     auto [sub, id] = subsurface(child, parent);
@@ -247,6 +323,28 @@ TEST_F(CSurfaceCommitTest, SynchronizedNullBufferUnmapsOnlyOnParentCommit) {
     EXPECT_EQ(unmaps, 1);
     commit(parent);
     EXPECT_EQ(unmaps, 1);
+}
+
+TEST_F(CSurfaceCommitTest, SeatGrabOnlyIncludesDescendantsOfItsRootsWhenRequested) {
+    auto            parent = surface(), popup = surface(), other = surface();
+    auto            parentChild = surface(), popupChild = surface(), grandchild = surface(), otherChild = surface();
+    auto            parentSub = subsurface(parentChild, parent), popupSub = subsurface(popupChild, popup);
+    auto            nestedSub = subsurface(grandchild, popupChild), otherSub = subsurface(otherChild, other);
+
+    Seat::CSeatGrab grab;
+    grab.add(parent);
+    grab.add(popup);
+    EXPECT_TRUE(grab.accepts(parent));
+    EXPECT_TRUE(grab.accepts(popup));
+    EXPECT_FALSE(grab.accepts(parentChild));
+    EXPECT_FALSE(grab.accepts(grandchild));
+
+    grab.m_includeSubsurfaces = true;
+    EXPECT_TRUE(grab.accepts(parentChild));
+    EXPECT_TRUE(grab.accepts(popupChild));
+    EXPECT_TRUE(grab.accepts(grandchild));
+    EXPECT_FALSE(grab.accepts(other));
+    EXPECT_FALSE(grab.accepts(otherChild));
 }
 
 TEST_F(CSurfaceCommitTest, SubsurfaceAncestryTraversesEveryParent) {
@@ -352,7 +450,7 @@ class CSubsurfaceImageDescriptionTest : public CSurfaceCommitTest {
         m_installedGlobals = true;
 
         // Construct defaults only; do not load the user's config.
-        g_pCompositor->m_explicitConfigPath = "subsurface-image-description-test.lua";
+        Core::compositor()->m_explicitConfigPath = "subsurface-image-description-test.lua";
         Config::Supplementary::Jeremy::flushCachedCfgPath();
         Config::watcher() = makeUnique<Config::CConfigWatcher>();
         Config::mgr()     = makeUnique<Config::Lua::CConfigManager>();
@@ -382,7 +480,7 @@ TEST_F(CSubsurfaceImageDescriptionTest, OrphanedSubsurfaceUsesFallback) {
     parent.reset();
     ASSERT_TRUE(sub->m_parent.expired());
 
-    EXPECT_EQ(child->getPreferredImageDescription(), g_pCompositor->getPreferredImageDescription());
+    EXPECT_EQ(child->getPreferredImageDescription(), Core::compositor()->getPreferredImageDescription());
 }
 
 TEST_F(CSubsurfaceImageDescriptionTest, DestroyingSubsurfaceRoleUsesFallback) {
@@ -394,7 +492,7 @@ TEST_F(CSubsurfaceImageDescriptionTest, DestroyingSubsurfaceRoleUsesFallback) {
         ++destroys;
         ASSERT_EQ(child->m_role->role(), SURFACE_ROLE_SUBSURFACE);
         ASSERT_TRUE(sc<CSubsurfaceRole*>(child->m_role.get())->m_subsurface.expired());
-        EXPECT_EQ(child->getPreferredImageDescription(), g_pCompositor->getPreferredImageDescription());
+        EXPECT_EQ(child->getPreferredImageDescription(), Core::compositor()->getPreferredImageDescription());
     });
     sub.reset();
     EXPECT_EQ(destroys, 1);

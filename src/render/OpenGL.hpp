@@ -19,7 +19,7 @@
 
 #include <cairo/cairo.h>
 
-#include "render/SyncFDManager.hpp"
+#include "SyncFDManager.hpp"
 #include "types.hpp"
 #include "Shader.hpp"
 #include "Texture.hpp"
@@ -42,11 +42,24 @@
 #include "gl/GLRenderbuffer.hpp"
 #include "pass/TexPassElement.hpp"
 #include "WindowRenderPresentation.hpp"
+#include "../helpers/memory/ManagerRegistry.hpp"
+
+namespace Config {
+    class IConfigManager;
+}
+namespace Event {
+    class CEventBus;
+}
+namespace EventLoop {
+    class CEventLoopManager;
+}
 
 #define GLFB(ifb) dc<CGLFramebuffer*>(ifb.get())
 
 struct gbm_device;
-class CEventLoopTimer;
+namespace EventLoop {
+    class CEventLoopTimer;
+}
 namespace Render {
     class IHyprRenderer;
 }
@@ -133,7 +146,7 @@ namespace Render::GL {
         friend class CHyprOpenGLImpl;
     };
 
-    class CHyprOpenGLImpl {
+    class CHyprOpenGLImpl : public Core::Manager<Config::IConfigManager, Event::CEventBus, EventLoop::CEventLoopManager> {
       public:
         CHyprOpenGLImpl();
         ~CHyprOpenGLImpl();
@@ -195,6 +208,7 @@ namespace Render::GL {
         bool begin(CRenderContext& ctx, PHLMONITOR, const CRegion& damage, SP<IFramebuffer> fb = nullptr, std::optional<CRegion> finalDamage = {});
         void beginSimple(CRenderContext& ctx, PHLMONITOR, const CRegion& damage, SP<IRenderbuffer> rb = nullptr, SP<IFramebuffer> fb = nullptr);
         void end(CRenderContext& ctx);
+        void checkResetStatus();
 
         void renderRect(CRenderContext& ctx, const CBox&, const CHyprColor&, SRectRenderData data);
         void renderTexture(CRenderContext& ctx, SP<ITexture>, const CBox&, STextureRenderData data);
@@ -219,49 +233,38 @@ namespace Render::GL {
         void bindArrayBuffer(GLuint buffer);
         void bindFramebuffer(GLenum target, GLuint fb);
         // GL implicitly rebinds 0 on every target the deleted fb was bound to, keep the shadow in sync
-        void                                      onFramebufferDeleted(GLuint fb);
+        void                    onFramebufferDeleted(GLuint fb);
 
-        void                                      blend(bool enabled);
-        bool                                      blendEnabled() const;
+        void                    blend(bool enabled);
+        bool                    blendEnabled() const;
 
-        void                                      disableScissor();
-        void                                      scissor(CRenderContext& ctx, const CBox&, bool transform = true);
-        void                                      scissor(CRenderContext& ctx, const pixman_box32*, bool transform = true);
-        void                                      scissor(CRenderContext& ctx, const int x, const int y, const int w, const int h, bool transform = true);
+        void                    disableScissor();
+        void                    scissor(CRenderContext& ctx, const CBox&, bool transform = true);
+        void                    scissor(CRenderContext& ctx, const pixman_box32*, bool transform = true);
+        void                    scissor(CRenderContext& ctx, const int x, const int y, const int w, const int h, bool transform = true);
 
-        void                                      destroyMonitorResources(PHLMONITORREF);
+        bool                    saveBufferForMirror(CRenderContext& ctx, const CBox&);
 
-        bool                                      saveBufferForMirror(CRenderContext& ctx, const CBox&);
+        void                    applyScreenShader(const std::string& path);
 
-        void                                      applyScreenShader(const std::string& path);
+        void                    renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off);
 
-        void                                      renderOffToMain(CRenderContext& ctx, SP<IFramebuffer> off);
+        std::vector<SDRMFormat> getDRMFormats();
+        std::vector<uint64_t>   getDRMFormatModifiers(DRMFormat format);
+        EGLImageKHR             createEGLImage(const Aquamarine::SDMABUFAttrs& attrs, const NColorManagement::SColorRepresentation& representation = {});
 
-        std::vector<SDRMFormat>                   getDRMFormats();
-        std::vector<uint64_t>                     getDRMFormatModifiers(DRMFormat format);
-        EGLImageKHR                               createEGLImage(const Aquamarine::SDMABUFAttrs& attrs, const NColorManagement::SColorRepresentation& representation = {});
+        bool                    initShaders(const std::string& path = "");
 
-        bool                                      initShaders(const std::string& path = "");
+        WP<CShader>             useShader(WP<CShader> prog);
 
-        WP<CShader>                               useShader(WP<CShader> prog);
+        bool                    explicitSyncSupported();
+        bool                    fp16Supported();
+        WP<CShader>             getShaderVariant(Render::ePreparedFragmentShader frag, Render::ShaderFeatureFlags features = 0,
+                                                 NColorManagement::eTransferFunction sourceTF = Render::SHADER_DEFAULT_TF,
+                                                 NColorManagement::eTransferFunction targetTF = Render::SHADER_DEFAULT_TF);
+        WP<CShader>             getShaderVariant(Render::ePreparedFragmentShader frag, const Render::SShaderVariant& variant);
 
-        bool                                      explicitSyncSupported();
-        bool                                      fp16Supported();
-        WP<CShader>                               getShaderVariant(Render::ePreparedFragmentShader frag, Render::ShaderFeatureFlags features = 0,
-                                                                   NColorManagement::eTransferFunction sourceTF = Render::SHADER_DEFAULT_TF,
-                                                                   NColorManagement::eTransferFunction targetTF = Render::SHADER_DEFAULT_TF);
-        WP<CShader>                               getShaderVariant(Render::ePreparedFragmentShader frag, const Render::SShaderVariant& variant);
-
-        bool                                      m_shadersInitialized = false;
-        SP<SPreparedShaders>                      m_shaders;
-
-        Hyprutils::OS::CFileDescriptor            m_gbmFD;
-        gbm_device*                               m_gbmDevice  = nullptr;
-        EGLContext                                m_eglContext = nullptr;
-        EGLDisplay                                m_eglDisplay = nullptr;
-        EGLDeviceEXT                              m_eglDevice  = nullptr;
-
-        std::map<PHLMONITORREF, SP<IFramebuffer>> m_monitorBGFBs;
+        EGLDisplay              m_eglDisplay = nullptr;
 
         struct {
             PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC glEGLImageTargetRenderbufferStorageOES = nullptr;
@@ -310,7 +313,15 @@ namespace Render::GL {
         };
 
       private:
-        CFramebufferBindingGuard* m_bindingGuard = nullptr;
+        bool                           m_shadersInitialized = false;
+        SP<SPreparedShaders>           m_shaders;
+
+        Hyprutils::OS::CFileDescriptor m_gbmFD;
+        gbm_device*                    m_gbmDevice  = nullptr;
+        EGLContext                     m_eglContext = nullptr;
+        EGLDeviceEXT                   m_eglDevice  = nullptr;
+
+        CFramebufferBindingGuard*      m_bindingGuard = nullptr;
 
         struct {
             GLint   x      = 0;
@@ -322,38 +333,32 @@ namespace Render::GL {
         std::array<bool, CAP_STATUS_END> m_capStatus = {};
 
         // shadowed GL state, all initialized to the GL defaults
-        GLenum                  m_activeTexture    = GL_TEXTURE0;
-        GLuint                  m_boundArrayBuffer = 0;
-        GLuint                  m_boundDrawFB      = 0;
-        GLuint                  m_boundReadFB      = 0;
-        GLenum                  m_blendSFactor     = GL_ONE;
-        GLenum                  m_blendDFactor     = GL_ZERO;
+        GLenum                         m_activeTexture    = GL_TEXTURE0;
+        GLuint                         m_boundArrayBuffer = 0;
+        GLuint                         m_boundDrawFB      = 0;
+        GLuint                         m_boundReadFB      = 0;
+        GLenum                         m_blendSFactor     = GL_ONE;
+        GLenum                         m_blendDFactor     = GL_ZERO;
 
-        std::vector<SDRMFormat> m_drmFormats;
-        bool                    m_hasModifiers  = false;
-        bool                    m_fp16Supported = false;
+        std::vector<SDRMFormat>        m_drmFormats;
+        bool                           m_hasModifiers  = false;
+        bool                           m_fp16Supported = false;
 
-        int                     m_drmFD = -1;
-        std::string             m_extensions;
+        int                            m_drmFD = -1;
+        std::string                    m_extensions;
 
-        bool                    m_blend       = false;
-        bool                    m_cmSupported = true;
+        bool                           m_blend       = false;
+        bool                           m_cmSupported = true;
 
-        SP<CShader>             m_finalScreenShader;
-        GLuint                  m_currentProgram;
+        SP<CShader>                    m_finalScreenShader;
+        GLuint                         m_currentProgram = 0;
 
-        SP<CEventLoopTimer>     m_shaderCompilerReleaseTimer;
+        SP<EventLoop::CEventLoopTimer> m_shaderCompilerReleaseTimer;
 
-        void                    scheduleShaderCompilerRelease();
-        void                    initDRMFormats();
-        void                    initEGL(bool gbm);
-        EGLDeviceEXT            eglDeviceFromDRMFD(int drmFD);
-
-        // for the final shader
-        std::array<CTimer, POINTER_PRESSED_HISTORY_LENGTH>   m_pressedHistoryTimers    = {};
-        std::array<Vector2D, POINTER_PRESSED_HISTORY_LENGTH> m_pressedHistoryPositions = {};
-        GLint                                                m_pressedHistoryKilled    = 0;
-        GLint                                                m_pressedHistoryTouched   = 0;
+        void                           scheduleShaderCompilerRelease();
+        void                           initDRMFormats();
+        void                           initEGL(bool gbm);
+        EGLDeviceEXT                   eglDeviceFromDRMFD(int drmFD);
 
         //
         std::optional<std::vector<uint64_t>> getModsForFormat(EGLint format);
@@ -381,5 +386,5 @@ namespace Render::GL {
         friend class CDualKawaseBlurProvider;
     };
 
-    inline UP<CHyprOpenGLImpl> g_pHyprOpenGL;
+    UP<CHyprOpenGLImpl>& gl();
 }

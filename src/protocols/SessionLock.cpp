@@ -1,12 +1,12 @@
 #include "SessionLock.hpp"
-#include "../managers/SeatManager.hpp"
+#include "../seat/SeatManager.hpp"
 #include "FractionalScale.hpp"
 #include "LockNotify.hpp"
 #include "core/Compositor.hpp"
 #include "core/Output.hpp"
 #include "../output/Monitor.hpp"
-#include "../render/Renderer.hpp"
 #include "../desktop/state/FocusState.hpp"
+#include "../pointer/cursor/CursorVisibilityController.hpp"
 
 CSessionLockSurface::CSessionLockSurface(SP<CExtSessionLockSurfaceV1> resource_, SP<CWLSurfaceResource> surface_, PHLMONITOR pMonitor_, WP<CSessionLock> owner_) :
     m_resource(resource_), m_sessionLock(owner_), m_surface(surface_), m_monitor(pMonitor_) {
@@ -60,7 +60,7 @@ CSessionLockSurface::CSessionLockSurface(SP<CExtSessionLockSurfaceV1> resource_,
         m_listeners.surfaceCommit.reset();
         m_listeners.surfaceDestroy.reset();
         if (Desktop::focusState()->surface() == m_surface)
-            Desktop::focusState()->surface().reset();
+            Desktop::focusState()->resetSurfaceFocus();
 
         m_surface.reset();
     });
@@ -91,7 +91,7 @@ void CSessionLockSurface::sendConfigure() {
         return;
     }
 
-    const auto SERIAL = g_pSeatManager->nextSerial(g_pSeatManager->seatResourceForClient(m_resource->client()));
+    const auto SERIAL = Seat::mgr()->nextSerial(Seat::mgr()->seatResourceForClient(m_resource->client()));
     m_resource->sendConfigure(SERIAL, m_monitor->m_size.x, m_monitor->m_size.y);
 }
 
@@ -141,7 +141,7 @@ CSessionLock::CSessionLock(SP<CExtSessionLockV1> resource_) : m_resource(resourc
 
         // if lock tools have hidden it and doesn't restore it, we won't receive a new cursor until the cursorshape protocol gives us one.
         // so set it to left_ptr so the "desktop/wallpaper" doesn't end up missing a cursor until hover over a window sending us a shape.
-        g_pHyprRenderer->setCursorFromName("left_ptr");
+        Pointer::Cursor::visibility()->requestFromName("left_ptr");
 
         m_inert = true;
         PROTO::sessionLock->destroyResource(this);

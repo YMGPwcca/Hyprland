@@ -133,10 +133,14 @@ void CShader::getUniformLocations() {
     // shader has #include "CM.glsl"
     m_uniformLocations[SHADER_SRC_TF_RANGE]         = getUniform("srcTFRange");
     m_uniformLocations[SHADER_DST_TF_RANGE]         = getUniform("dstTFRange");
+    m_uniformLocations[SHADER_BT1886_BLACK]         = getUniform("bt1886Black");
     m_uniformLocations[SHADER_TARGET_PRIMARIES_XYZ] = getUniform("targetPrimariesXYZ");
     m_uniformLocations[SHADER_MAX_LUMINANCE]        = getUniform("maxLuminance");
     m_uniformLocations[SHADER_DST_MAX_LUMINANCE]    = getUniform("dstMaxLuminance");
     m_uniformLocations[SHADER_DST_REF_LUMINANCE]    = getUniform("dstRefLuminance");
+    m_uniformLocations[SHADER_MIRROR_SDR_WHITE]     = getUniform("mirrorSdrWhite");
+    m_uniformLocations[SHADER_MIRROR_SDR_BLACK]     = getUniform("mirrorSdrBlack");
+    m_uniformLocations[SHADER_MIRROR_TF]            = getUniform("mirrorTF");
     m_uniformLocations[SHADER_SDR_SATURATION]       = getUniform("sdrSaturation");
     m_uniformLocations[SHADER_SDR_BRIGHTNESS]       = getUniform("sdrBrightnessMultiplier");
     m_uniformLocations[SHADER_CONVERT_MATRIX]       = getUniform("convertMatrix");
@@ -301,7 +305,7 @@ void CShader::createVao() {
 
     if (m_uniformLocations[SHADER_POS_ATTRIB] != -1) {
         glGenBuffers(1, &shaderVbo);
-        g_pHyprOpenGL->bindArrayBuffer(shaderVbo);
+        Render::GL::gl()->bindArrayBuffer(shaderVbo);
         glBufferData(GL_ARRAY_BUFFER, sizeof(fullVerts), fullVerts.data(), GL_STATIC_DRAW);
         glEnableVertexAttribArray(m_uniformLocations[SHADER_POS_ATTRIB]);
         glVertexAttribPointer(m_uniformLocations[SHADER_POS_ATTRIB], 2, GL_FLOAT, GL_FALSE, sizeof(SVertex), (void*)offsetof(SVertex, x));
@@ -309,7 +313,7 @@ void CShader::createVao() {
 
     // UV VBO (static, default UVs never change)
     if (m_uniformLocations[SHADER_TEX_ATTRIB] != -1 && shaderVbo != 0) {
-        g_pHyprOpenGL->bindArrayBuffer(shaderVbo);
+        Render::GL::gl()->bindArrayBuffer(shaderVbo);
         glEnableVertexAttribArray(m_uniformLocations[SHADER_TEX_ATTRIB]);
         glVertexAttribPointer(m_uniformLocations[SHADER_TEX_ATTRIB], 2, GL_FLOAT, GL_FALSE, sizeof(SVertex), (void*)offsetof(SVertex, u));
     }
@@ -320,7 +324,7 @@ void CShader::createVao() {
         glBindVertexArray(shaderUvVao);
 
         glGenBuffers(1, &shaderUvVbo);
-        g_pHyprOpenGL->bindArrayBuffer(shaderUvVbo);
+        Render::GL::gl()->bindArrayBuffer(shaderUvVbo);
         glBufferData(GL_ARRAY_BUFFER, sizeof(fullVerts), fullVerts.data(), GL_DYNAMIC_DRAW);
         glEnableVertexAttribArray(m_uniformLocations[SHADER_POS_ATTRIB]);
         glVertexAttribPointer(m_uniformLocations[SHADER_POS_ATTRIB], 2, GL_FLOAT, GL_FALSE, sizeof(SVertex), (void*)offsetof(SVertex, x));
@@ -329,7 +333,7 @@ void CShader::createVao() {
     }
 
     glBindVertexArray(0);
-    g_pHyprOpenGL->bindArrayBuffer(0);
+    Render::GL::gl()->bindArrayBuffer(0);
 
     m_uniformLocations[SHADER_SHADER_VAO]    = shaderVao;
     m_uniformLocations[SHADER_SHADER_VBO]    = shaderVbo;
@@ -498,7 +502,7 @@ void CShader::destroy() {
     shaderUvVao = m_uniformLocations[SHADER_SHADER_UV_VAO] == -1 ? 0 : m_uniformLocations[SHADER_SHADER_UV_VAO];
     shaderUvVbo = m_uniformLocations[SHADER_SHADER_UV_VBO] == -1 ? 0 : m_uniformLocations[SHADER_SHADER_UV_VBO];
 
-    g_pHyprOpenGL->bindArrayBuffer(0);
+    Render::GL::gl()->bindArrayBuffer(0);
 
     if (shaderVao)
         glDeleteVertexArrays(1, &shaderVao);

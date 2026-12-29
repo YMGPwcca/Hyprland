@@ -33,6 +33,7 @@ in
     inputs.hyprland-protocols.overlays.default
     inputs.hyprland-guiutils.overlays.default
     inputs.hyprtoolkit.overlays.default
+    inputs.hyprtoolkit-lua.overlays.default
     inputs.hyprlang.overlays.default
     inputs.hyprutils.overlays.default
     inputs.hyprwayland-scanner.overlays.default
@@ -69,6 +70,11 @@ in
       hyprland-unwrapped = final.hyprland.override { wrapRuntimeDeps = false; };
 
       hyprland-with-tests = final.hyprland.override { withTests = true; };
+
+      hyprland-with-tests-asan = final.hyprland.override {
+        withTests = true;
+        withAsan = true;
+      };
 
       hyprland-with-hyprtester = builtins.trace ''
         hyprland-with-hyprtester was removed. Please use the hyprland package.

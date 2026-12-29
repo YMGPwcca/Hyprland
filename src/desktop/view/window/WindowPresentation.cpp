@@ -6,7 +6,7 @@
 #include "../../../config/ConfigValue.hpp"
 #include "../../../config/shared/animation/AnimationTree.hpp"
 #include "../../../layout/target/Target.hpp"
-#include "../../../managers/fullscreen/FullscreenController.hpp"
+#include "../../../fullscreen/FullscreenController.hpp"
 #include "../../../output/Monitor.hpp"
 #include "../../../output/MonitorWindowTransaction.hpp"
 #include "../../../protocols/core/Compositor.hpp"
@@ -15,9 +15,10 @@
 #include "../../../render/decorations/CHyprInnerGlowDecoration.hpp"
 #include "../../../render/decorations/DecorationPositioner.hpp"
 #include "../../../render/WindowRenderPresentation.hpp"
-#include "../../../render/Renderer.hpp"
 #include "../../../render/scene/SceneSelection.hpp"
 #include "../../state/FocusState.hpp"
+#include "../../../state/MonitorState.hpp"
+#include "../../../output/Damage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -106,7 +107,7 @@ void CWindowPresentation::addDecoration(SP<IHyprWindowDecoration> decoration) {
     if (m_window.mapped())
         decoration->onWindowMap();
 
-    g_pDecorationPositioner->forceRecalcFor(m_window.m_self.lock());
+    Render::decorationPositioner()->forceRecalcFor(m_window.m_self.lock());
     updateDecorations();
 
     if (m_window.layoutTarget())
@@ -123,7 +124,7 @@ void CWindowPresentation::removeDecoration(IHyprWindowDecoration* decoration) {
         return;
 
     m_decosToRemove.push_back(decoration);
-    g_pDecorationPositioner->forceRecalcFor(m_window.m_self.lock());
+    Render::decorationPositioner()->forceRecalcFor(m_window.m_self.lock());
     updateDecorations();
 
     if (m_window.layoutTarget())
@@ -136,7 +137,7 @@ void CWindowPresentation::updateDecorations() {
         if (IT == m_windowDecorations.end())
             continue;
 
-        g_pDecorationPositioner->uncacheDecoration(IT->get());
+        Render::decorationPositioner()->uncacheDecoration(IT->get());
         m_windowDecorations.erase(IT);
     }
 
@@ -145,7 +146,7 @@ void CWindowPresentation::updateDecorations() {
     if (!m_window.mapped() || m_window.isHidden())
         return;
 
-    g_pDecorationPositioner->onWindowUpdate(m_window.m_self.lock());
+    Render::decorationPositioner()->onWindowUpdate(m_window.m_self.lock());
 
     const CDecorationSnapshot SNAPSHOT{m_windowDecorations};
     for (const auto& decoration : SNAPSHOT.decorations()) {
@@ -157,7 +158,7 @@ void CWindowPresentation::updateDecorations() {
 
 void CWindowPresentation::uncacheDecorations() {
     for (const auto& decoration : m_windowDecorations)
-        g_pDecorationPositioner->uncacheDecoration(decoration.get());
+        Render::decorationPositioner()->uncacheDecoration(decoration.get());
 }
 
 bool CWindowPresentation::checkInputOnDecorations(eInputType type, const Vector2D& coordinates, std::any data) {
@@ -170,7 +171,7 @@ bool CWindowPresentation::checkInputOnDecorations(eInputType type, const Vector2
             continue;
         if (!(decoration->getDecorationFlags() & DECORATION_ALLOWS_MOUSE_INPUT))
             continue;
-        if (!g_pDecorationPositioner->getWindowDecorationBox(decoration.get()).containsPoint(coordinates))
+        if (!Render::decorationPositioner()->getWindowDecorationBox(decoration.get()).containsPoint(coordinates))
             continue;
         if (decoration->onInputOnDeco(type, coordinates, data))
             return true;
@@ -368,15 +369,15 @@ void CWindowPresentation::discardPendingState() {
         return;
 
     const auto SELF = m_window.m_self.lock();
-    if (g_pHyprRenderer && SELF)
-        g_pHyprRenderer->damageWindow(SELF);
+    if (SELF)
+        Monitor::Damage::window(SELF);
     const auto WORKSPACE = std::exchange(m_heldWorkspace, std::nullopt);
     m_heldFullscreen.reset();
     const auto ALPHA = std::exchange(m_pendingFullscreenAlpha, std::nullopt);
     if (ALPHA)
         applyFullscreenAlpha(*ALPHA);
-    if (g_pHyprRenderer && SELF)
-        g_pHyprRenderer->damageWindow(SELF);
+    if (SELF)
+        Monitor::Damage::window(SELF);
 }
 
 void CWindowPresentation::animateWorkspaceMove(PHLWORKSPACE source, bool wasVisible) {
@@ -442,6 +443,19 @@ Math::SCornerRadii CWindowPresentation::rounding() {
     return effectiveWindowRounding(ROUNDING, ROUNDINGPOWER, m_window.size(IGeometric::GEOMETRIC_CURRENT));
 }
 
+Math::SCornerRadii CWindowPresentation::surfaceRounding() {
+    uint32_t edges = 0;
+
+    for (const auto& decoration : m_windowDecorations) {
+        if (!(decoration->getDecorationFlags() & DECORATION_INSIDE_BORDER))
+            continue;
+
+        edges |= decoration->getPositioningInfo().edges;
+    }
+
+    return roundingWithoutEdges(rounding(), edges);
+}
+
 float CWindowPresentation::roundingPower() {
     static auto PROUNDINGPOWER = CConfigValue<Config::FLOAT>("decoration:rounding_power");
 
@@ -453,16 +467,111 @@ float CWindowPresentation::roundingPower() {
 bool CWindowPresentation::isInCurvedCorner(double x, double y) {
     const auto POSITION = m_window.position(IGeometric::GEOMETRIC_CURRENT);
     const auto SIZE     = m_window.size(IGeometric::GEOMETRIC_CURRENT);
-    return isInWindowCorner(Vector2D{x, y} - POSITION, SIZE, rounding(), roundingPower(), borderSize());
+    return isInWindowCorner(Vector2D{x, y} - POSITION, SIZE, surfaceRounding(), roundingPower(), borderSize());
 }
 
-bool CWindowPresentation::visibleOnMonitor(PHLMONITOR monitor) {
+bool CWindowPresentation::intersectsMonitor(PHLMONITOR monitor) {
     CBox windowBox = {m_window.position(IGeometric::GEOMETRIC_CURRENT), m_window.size(IGeometric::GEOMETRIC_CURRENT)};
 
     if (m_window.isFloating())
         windowBox = m_window.getFullWindowBoundingBox();
 
     return !windowBox.intersection({monitor->m_position, monitor->m_size}).empty();
+}
+
+bool CWindowPresentation::visibleOn(PHLMONITOR pMonitor) const {
+    const auto pWindow = m_window.m_self.lock();
+
+    if (!pWindow->presentation().intersectsMonitor(pMonitor))
+        return false;
+
+    const auto PWINDOWWORKSPACE = pWindow->presentation().workspace();
+    const auto PWINDOWMONITOR   = pWindow->presentation().monitor();
+    if (!PWINDOWWORKSPACE)
+        return false;
+
+    if (pWindow->m_state & WINDOW_STATE_PINNED)
+        return true;
+
+    // if the window is being moved to a workspace that is not invisible, and the alpha is > 0.F, render it.
+    if (pWindow->presentation().movingFromMonitor() && pWindow->presentation().alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->isBeingAnimated() &&
+        pWindow->presentation().alphaValue(WINDOW_ALPHA_MOVE_TO_WORKSPACE) > 0.F && !PWINDOWWORKSPACE->visible())
+        return true;
+
+    if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_monitor == pMonitor) {
+        if (PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated() || PWINDOWWORKSPACE->m_alpha->isBeingAnimated() || PWINDOWWORKSPACE->m_forceRendering)
+            return true;
+
+        // if hidden behind fullscreen
+        if (Fullscreen::controller()->getPresentedFullscreenWindow(PWINDOWWORKSPACE) && !Fullscreen::controller()->isAllowedOverPresentedFullscreen(pWindow) &&
+            pWindow->presentation().alphaValue(WINDOW_ALPHA_FADE) * pWindow->presentation().alphaValue(WINDOW_ALPHA_FULLSCREEN) == 0)
+            return false;
+
+        if (!PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated() && !PWINDOWWORKSPACE->m_alpha->isBeingAnimated() && !PWINDOWWORKSPACE->visible())
+            return false;
+    }
+
+    if (PWINDOWMONITOR == pMonitor)
+        return true;
+
+    if (!PWINDOWWORKSPACE->visible() && PWINDOWMONITOR != pMonitor)
+        return false;
+
+    // if not, check if it maybe is active on a different monitor.
+    if (PWINDOWWORKSPACE->visible() && pWindow->isFloating() /* tiled windows can't be multi-ws */)
+        return !Fullscreen::controller()->isPresentedFullscreen(pWindow); // Do not draw fullscreen windows on other monitors
+
+    if (pMonitor->m_activeSpecialWorkspace == PWINDOWWORKSPACE)
+        return true;
+
+    // if window is tiled and it's flying in, don't render on other mons (for slide)
+    if (!pWindow->isFloating() && pWindow->positionAnimation()->isBeingAnimated() && pWindow->presentation().animatingIn() && PWINDOWMONITOR != pMonitor)
+        return false;
+
+    if (pWindow->positionAnimation()->isBeingAnimated()) {
+        if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->type() != Workspace::eWorkspaceType::SPECIAL && PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated())
+            return false;
+        // render window if window and monitor intersect
+        // (when moving out of or through a monitor)
+        CBox windowBox = pWindow->getFullWindowBoundingBox();
+        if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated())
+            windowBox.translate(PWINDOWWORKSPACE->m_renderOffset->value());
+        windowBox.translate(pWindow->presentation().floatingOffset());
+
+        const CBox monitorBox = {pMonitor->m_position, pMonitor->m_size};
+        if (!windowBox.intersection(monitorBox).empty() && (PWINDOWWORKSPACE == pMonitor->m_activeWorkspace || pWindow->presentation().movingFromMonitor()))
+            return true;
+    }
+
+    return false;
+}
+
+bool CWindowPresentation::visible() const {
+    const auto pWindow = m_window.m_self.lock();
+
+    if (!validMapped(pWindow))
+        return false;
+
+    const auto PWORKSPACE = pWindow->presentation().workspace();
+
+    if (!PWORKSPACE)
+        return false;
+
+    if ((pWindow->m_state & WINDOW_STATE_PINNED) || PWORKSPACE->m_forceRendering)
+        return true;
+
+    if (PWORKSPACE && PWORKSPACE->visible())
+        return true;
+
+    for (auto const& m : State::monitorState()->monitors()) {
+        if (PWORKSPACE && PWORKSPACE->m_monitor == m && (PWORKSPACE->m_renderOffset->isBeingAnimated() || PWORKSPACE->m_alpha->isBeingAnimated()))
+            return true;
+
+        if (m->m_activeSpecialWorkspace == PWORKSPACE)
+            return true;
+    }
+
+    return false;
 }
 
 float CWindowPresentation::dimPercent() const {

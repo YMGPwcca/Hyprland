@@ -11,17 +11,16 @@
 #include "../../config/shared/workspace/WorkspaceRuleManager.hpp"
 #include "../../output/Monitor.hpp"
 #include "../../output/MonitorWindowTransaction.hpp"
-#include "../../Compositor.hpp"
-#include "../../render/Renderer.hpp"
 #include "../../desktop/state/FloatState.hpp"
 #include "../../desktop/state/FocusState.hpp"
 #include "../../state/MonitorState.hpp"
 #include "../../workspace/HLWorkspace.hpp"
 #include "../../desktop/view/window/WindowGroupMembership.hpp"
-#include "../../managers/fullscreen/FullscreenController.hpp"
+#include "../../fullscreen/FullscreenController.hpp"
 #include "../../desktop/view/Group.hpp"
-#include "../../managers/input/InputManager.hpp"
+#include "../../input/InputManager.hpp"
 #include "../../helpers/math/Expression.hpp"
+#include "../../output/Damage.hpp"
 
 #include <hyprutils/utils/ScopeGuard.hpp>
 
@@ -58,8 +57,8 @@ void CWindowTarget::updatePos(uint8_t flags) {
         return window()->grouping().group() ? window()->grouping().group()->current() : window();
     };
 
-    g_pHyprRenderer->damageWindow(m_window.lock());
-    CScopeGuard x([this] { g_pHyprRenderer->damageWindow(m_window.lock()); });
+    Monitor::Damage::window(m_window.lock());
+    CScopeGuard x([this] { Monitor::Damage::window(m_window.lock()); });
 
     if (!m_space || !m_space->workspace())
         return;
@@ -74,7 +73,7 @@ void CWindowTarget::updatePos(uint8_t flags) {
 
     if (!validMapped(m_window)) {
         if (m_window)
-            g_layoutManager->removeTarget(m_window->layoutTarget());
+            Layout::mgr()->removeTarget(m_window->layoutTarget());
         return;
     }
 
@@ -105,7 +104,7 @@ void CWindowTarget::updatePos(uint8_t flags) {
 
     // prevent re-setting a covering FS window's pos after it is set by the FS calls
     if (m_window && Fullscreen::controller()->isFullscreen(effectiveWindow(), std::nullopt, true)) {
-        if (!Fullscreen::controller()->m_windowPosSettingQueued)
+        if (!Fullscreen::controller()->windowPosSettingAllowed())
             return;
     }
 
@@ -143,7 +142,7 @@ void CWindowTarget::updatePos(uint8_t flags) {
 
     /* Non-Fs Tiled Windows */
 
-    g_pHyprRenderer->damageWindow(window());
+    Monitor::Damage::window(window());
 
     const auto VISUAL_BOX = visualAllocation(m_window.lock());
     auto       calcPos    = VISUAL_BOX.pos();
@@ -296,7 +295,7 @@ void CWindowTarget::setFloating(bool x) {
     m_cantLockCursor = false;
 
     m_floating = x;
-    m_window->m_state &= ~Desktop::View::WINDOW_STATE_PINNED;
+    m_window->setPinned(false);
     m_window->stateTracker().scheduleUpdate();
 
     m_window->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_FLOATING);
@@ -440,7 +439,7 @@ bool CWindowTarget::clampWindowSize(const std::optional<Vector2D> minSize, const
 
 std::optional<double> CWindowTarget::calculateSingleExpr(const std::string& s) {
     const auto        PMONITOR     = m_window->m_monitor ? m_window->m_monitor : Desktop::focusState()->monitor();
-    const auto        CURSOR_LOCAL = g_pInputManager->getMouseCoordsInternal() - (PMONITOR ? PMONITOR->m_position : Vector2D{});
+    const auto        CURSOR_LOCAL = Input::mgr()->getMouseCoordsInternal() - (PMONITOR ? PMONITOR->m_position : Vector2D{});
 
     Math::CExpression expr;
     expr.addVariable("window_w", m_window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL).x);
@@ -477,7 +476,7 @@ void CWindowTarget::sendWindowSize(bool force) {
 }
 
 void CWindowTarget::damageEntire() {
-    g_pHyprRenderer->damageWindow(m_window.lock());
+    Monitor::Damage::window(m_window.lock());
 }
 
 void CWindowTarget::warpPositionSize() {

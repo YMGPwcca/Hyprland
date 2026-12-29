@@ -5,12 +5,12 @@
 
 #include "Window.hpp"
 #include "WindowPresentation.hpp"
-#include "../../../managers/input/InputManager.hpp"
-#include "../../../render/Renderer.hpp"
+#include "../../../input/InputManager.hpp"
 #include "../../../render/transformer/MotionBlurTransformer.hpp"
 #include "../../../render/transformer/TransformerList.hpp"
 #include "../../../render/transformer/WobbleTransformer.hpp"
 #include "../../../output/Monitor.hpp"
+#include "../../../output/Damage.hpp"
 
 using namespace Desktop::View;
 
@@ -47,7 +47,7 @@ void CWindowEffectsController::damageMotionBlur(bool allowStale) const {
 
     CBox damage = STATE->extents();
     damage.expand(4.F);
-    g_pHyprRenderer->damageBox(damage);
+    Monitor::Damage::box(damage);
 }
 
 void CWindowEffectsController::recordMotionBlur(const CBox& previous, const CBox& current) {
@@ -120,7 +120,7 @@ void CWindowEffectsController::onPositionUpdate(const CBox& previous, const CBox
 
     std::optional<Vector2D> grabPoint;
     if (source == WINDOW_UPDATE_MOUSE && current.w > 0.F && current.h > 0.F) {
-        const auto MOUSE = g_pInputManager->getMouseCoordsInternal();
+        const auto MOUSE = Input::mgr()->getMouseCoordsInternal();
         grabPoint        = Vector2D{std::clamp((MOUSE.x - current.x) / current.w, 0.0, 1.0), std::clamp((MOUSE.y - current.y) / current.h, 0.0, 1.0)};
     }
 

@@ -6,14 +6,22 @@
 #include "../desktop/rule/Engine.hpp"
 #include "../desktop/rule/layerRule/LayerRuleEffectContainer.hpp"
 #include "../desktop/rule/windowRule/WindowRuleEffectContainer.hpp"
-#include "../managers/eventLoop/EventLoopManager.hpp"
-#include "../managers/permissions/DynamicPermissionManager.hpp"
+#include "../event/EventBus.hpp"
+#include "../eventLoop/EventLoopManager.hpp"
+#include "../permissions/DynamicPermissionManager.hpp"
 #include "../notification/NotificationOverlay.hpp"
 #include "../layout/supplementary/WorkspaceAlgoMatcher.hpp"
 #include "../i18n/Engine.hpp"
 
-CPluginSystem::CPluginSystem() {
-    g_pFunctionHookSystem = makeUnique<CHookSystem>();
+using namespace Plugins;
+
+UP<CPluginSystem>& Plugins::system() {
+    static UP<CPluginSystem> p;
+    return p;
+}
+
+void CPluginSystem::postInit() {
+    Config::mgr()->handlePluginLoads();
 }
 
 SP<CPromise<CPlugin*>> CPluginSystem::loadPlugin(const std::string& path, eSpecialPidTypes pidType, pid_t requesterPid) {
@@ -21,11 +29,11 @@ SP<CPromise<CPlugin*>> CPluginSystem::loadPlugin(const std::string& path, eSpeci
     const auto pid = requesterPid;
 
     return CPromise<CPlugin*>::make([path, pid, pidType, this](SP<CPromiseResolver<CPlugin*>> resolver) {
-        const auto PERM = g_pDynamicPermissionManager->clientPermissionModeWithString(pidType != SPECIAL_PID_TYPE_NONE ? pidType : pid, path, PERMISSION_TYPE_PLUGIN);
+        const auto PERM = Permissions::mgr()->clientPermissionModeWithString(pidType != SPECIAL_PID_TYPE_NONE ? pidType : pid, path, PERMISSION_TYPE_PLUGIN);
         if (PERM == PERMISSION_RULE_ALLOW_MODE_PENDING) {
             LOG(Log::DEBUG, "CPluginSystem: Waiting for user confirmation to load {}", path);
 
-            auto promise = g_pDynamicPermissionManager->promiseFor(pid, path, PERMISSION_TYPE_PLUGIN);
+            auto promise = Permissions::mgr()->promiseFor(pid, path, PERMISSION_TYPE_PLUGIN);
             if (!promise) { // already awaiting or something?
                 resolver->reject("Failed to get a promise for permission");
                 return;
@@ -131,7 +139,7 @@ std::expected<CPlugin*, std::string> CPluginSystem::loadPluginInternal(const std
     PLUGIN->m_version     = PLUGINDATA.version;
     PLUGIN->m_name        = PLUGINDATA.name;
 
-    g_pEventLoopManager->doLater([] { Config::mgr()->reload(); });
+    EventLoop::mgr()->doLater([] { Config::mgr()->reload(); });
 
     LOG(Log::DEBUG, R"( [PluginSystem] Plugin {} loaded. Handle: {:x}, path: "{}", author: "{}", description: "{}", version: "{}")", PLUGINDATA.name, rc<uintptr_t>(MODULE), path,
         PLUGINDATA.author, PLUGINDATA.description, PLUGINDATA.version);
@@ -170,7 +178,7 @@ void CPluginSystem::unloadPlugin(const CPlugin* plugin, bool eject) {
         Desktop::Rule::layerEffects()->unregisterEffect(e);
     }
 
-    g_pFunctionHookSystem->removeAllHooksFrom(plugin->m_handle);
+    Plugins::hookSystem()->removeAllHooksFrom(plugin->m_handle);
 
     const auto rd = plugin->m_registeredDecorations;
     for (auto const& d : rd)
@@ -184,6 +192,12 @@ void CPluginSystem::unloadPlugin(const CPlugin* plugin, bool eject) {
     for (auto const& c : rhc) {
         if (const auto sp = c.lock())
             HyprlandAPI::unregisterHyprCtlCommand(plugin->m_handle, sp);
+    }
+
+    // the events may hold plugin code, drop them before unloading the library
+    for (const auto& e : plugin->m_registeredEvents) {
+        if (const auto ret = Event::bus()->removePluginEvent(e); !ret)
+            LOG(Log::ERR, " [PluginSystem] {}", ret.error());
     }
 
     if (Config::mgr())
@@ -201,12 +215,14 @@ void CPluginSystem::unloadPlugin(const CPlugin* plugin, bool eject) {
     LOG(Log::DEBUG, " [PluginSystem] Plugin {} unloaded.", PLNAME);
 
     // reload config to fix some stuf like e.g. unloadedPluginVars
-    g_pEventLoopManager->doLater([] { Config::mgr()->reload(); });
+    EventLoop::mgr()->doLater([] { Config::mgr()->reload(); });
 }
 
 void CPluginSystem::unloadAllPlugins() {
-    for (auto const& p : m_loadedPlugins | std::views::reverse)
-        unloadPlugin(p.get(), false); // Unload remaining plugins gracefully
+    // unloadPlugin erases from m_loadedPlugins, iterate a snapshot
+    const auto PLUGINS = getAllPlugins();
+    for (const auto& p : PLUGINS | std::views::reverse)
+        unloadPlugin(p, false); // Unload remaining plugins gracefully
 }
 
 void CPluginSystem::updateConfigPlugins(const std::vector<std::string>& plugins, bool& changed) {
@@ -216,12 +232,14 @@ void CPluginSystem::updateConfigPlugins(const std::vector<std::string>& plugins,
     m_lastConfigPlugins = plugins;
 
     // unload all plugins that are no longer present
-    for (auto const& p : m_loadedPlugins | std::views::reverse) {
+    // unloadPlugin erases from m_loadedPlugins, iterate a snapshot
+    const auto PLUGINS = getAllPlugins();
+    for (const auto& p : PLUGINS | std::views::reverse) {
         if (!p->m_loadedWithConfig || std::ranges::find(plugins, p->m_path) != plugins.end())
             continue;
 
         LOG(Log::DEBUG, "Unloading plugin {} which is no longer present in config", p->m_path);
-        unloadPlugin(p.get(), false);
+        unloadPlugin(p, false);
         changed = true;
     }
 

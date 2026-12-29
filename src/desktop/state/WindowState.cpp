@@ -1,9 +1,9 @@
 #include "WindowState.hpp"
 #include "../../event/EventBus.hpp"
-#include "../../render/Renderer.hpp"
 #include "../view/window/Window.hpp"
 #include "../view/window/WindowFullscreenPolicy.hpp"
 #include "../view/window/WindowPresentation.hpp"
+#include "../../output/Damage.hpp"
 
 #include <algorithm>
 #include <ranges>
@@ -66,7 +66,7 @@ void CWindowState::moveToZ(PHLWINDOW w, bool top) {
             moveToBottom(pw);
 
         if (pw->mapped())
-            g_pHyprRenderer->damageMonitor(pw->m_monitor.lock());
+            Monitor::Damage::monitor(pw->m_monitor.lock());
     };
 
     if (!w->backend().isX11()) {
@@ -127,6 +127,6 @@ void CWindowState::clear() {
 }
 
 UP<CWindowState>& Desktop::windowState() {
-    static UP<CWindowState> state = makeUnique<CWindowState>();
+    static UP<CWindowState> state;
     return state;
 }

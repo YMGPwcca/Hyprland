@@ -2,12 +2,13 @@
 
 #include "Monitor.hpp"
 #include "../config/ConfigValue.hpp"
-#include "../managers/eventLoop/EventLoopManager.hpp"
-#include "../managers/screenshare/ScreenshareManager.hpp"
+#include "../eventLoop/EventLoopManager.hpp"
+#include "../screenshare/ScreenshareManager.hpp"
 #include "../protocols/PresentationTime.hpp"
-#include "../render/Renderer.hpp"
 #include "../desktop/view/window/Window.hpp"
 #include "../debug/log/Logger.hpp"
+#include "Damage.hpp"
+#include "MonitorColorController.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -180,7 +181,7 @@ void COutputCommitCoordinator::submitted(SFrame& frame, bool async) {
         if (!frame.copyFBPrepared)
             m_monitor->resources()->markMirrorFBStale(frame.renderedDamage);
         if (!m_monitor->m_mirrors.empty())
-            g_pHyprRenderer->damageMirrorsWith(m_monitor->m_self.lock(), frame.renderedDamage);
+            Monitor::Damage::mirrorsWith(m_monitor->m_self.lock(), frame.renderedDamage);
     } else if (!frame.copyFBPrepared)
         m_monitor->resources()->markMirrorFBStale();
 
@@ -197,7 +198,7 @@ void COutputCommitCoordinator::submitted(SFrame& frame, bool async) {
     if (!async && frame.kind == FRAME_COMPOSED)
         m_monitor->m_directScanoutIsActive = false;
 
-    if (!async && frame.kind == FRAME_COMPOSED && Screenshare::mgr())
+    if (!async && Screenshare::mgr())
         Screenshare::mgr()->onOutputCommit(m_monitor->m_self.lock(), frame.copyFBPrepared);
 }
 
@@ -205,7 +206,7 @@ void COutputCommitCoordinator::onPresented(uint64_t id, bool presented) {
     if (!ownsCommit(id))
         return;
 
-    if (presented && m_pending->kind == FRAME_COMPOSED && Screenshare::mgr())
+    if (presented && Screenshare::mgr())
         Screenshare::mgr()->onOutputCommit(m_monitor->m_self.lock(), m_pending->copyFBPrepared);
 
     if (!presented) {
@@ -238,7 +239,7 @@ void COutputCommitCoordinator::failed(SFrame&& frame, bool rollbackSwapchain) {
         }
         m_monitor->m_output->state->setBuffer(nullptr);
         m_monitor->m_lastScanout.reset();
-        m_monitor->m_previousFSWindow.reset();
+        m_monitor->m_colorController->invalidate();
     }
 
     m_monitor->m_tearingState.busy = false;
@@ -247,7 +248,7 @@ void COutputCommitCoordinator::failed(SFrame&& frame, bool rollbackSwapchain) {
 }
 
 void COutputCommitCoordinator::scheduleRecovery() {
-    g_pEventLoopManager->doLater([monitor = m_monitor->m_self] {
+    EventLoop::mgr()->doLater([monitor = m_monitor->m_self] {
         if (monitor)
             monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_RENDER_MONITOR);
     });

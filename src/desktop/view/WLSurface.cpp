@@ -1,11 +1,11 @@
 #include "WLSurface.hpp"
-#include "../../render/SurfaceDamage.hpp"
+#include "../../output/SurfaceDamage.hpp"
 #include "LayerSurface.hpp"
 #include "window/Window.hpp"
 #include "../../protocols/core/Compositor.hpp"
 #include "../../protocols/LayerShell.hpp"
 #include "../../protocols/FractionalScale.hpp"
-#include "../../render/Renderer.hpp"
+#include "../../pointer/cursor/CursorVisibilityController.hpp"
 
 #include <cmath>
 
@@ -120,7 +120,7 @@ CRegion CWLSurface::computeDamage(const std::optional<CBox>& box) const {
     }
 
     if (boxSize)
-        Render::clipSurfaceDamage(damage, *boxSize);
+        Monitor::clipSurfaceDamage(damage, *boxSize);
 
     return damage;
 }
@@ -138,8 +138,8 @@ void CWLSurface::destroy() {
     m_view.reset();
     m_inert = true;
 
-    if (g_pHyprRenderer && g_pHyprRenderer->m_lastCursorData.surf && g_pHyprRenderer->m_lastCursorData.surf->get() == this)
-        g_pHyprRenderer->m_lastCursorData.surf.reset();
+    if (Pointer::Cursor::visibility())
+        Pointer::Cursor::visibility()->forgetSurface(this);
 
     m_resource.reset();
 
@@ -212,4 +212,19 @@ void CWLSurface::sendTransform(wl_output_transform xform) const {
         return;
 
     m_resource->sendPreferredTransform(xform);
+}
+
+void CWLSurface::activate(bool activate) const {
+    const auto PWINDOW = CWindow::fromView(view());
+    if (!PWINDOW) {
+        LOG(Log::TRACE, "CWLSurface::activate on non-window surface, ignoring");
+        return;
+    }
+
+    if (activate) {
+        PWINDOW->backend().setMinimized(false);
+        PWINDOW->backend().restackToTop();
+    }
+
+    PWINDOW->backend().setActive(activate);
 }

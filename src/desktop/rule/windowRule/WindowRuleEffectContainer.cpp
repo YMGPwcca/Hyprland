@@ -65,6 +65,7 @@ static const std::vector<std::string> EFFECT_STRINGS = {
     "no_glow",                //
     "no_wobble",              //
     "no_shortcuts_inhibit",   //
+    "shortcuts_inhibit",      //
     "opaque",                 //
     "force_rgbx",             //
     "sync_fullscreen",        //
@@ -80,12 +81,13 @@ static const std::vector<std::string> EFFECT_STRINGS = {
     "stay_focused",           //
     "confine_pointer",        //
     "no_xdg_drags",           //
+    "decorations",            //
     "__internal_last_static", //
 };
 
 // This is here so that if we change the rules, we get reminded to update
 // the strings.
-static_assert(WINDOW_RULE_EFFECT_LAST_STATIC == 61);
+static_assert(WINDOW_RULE_EFFECT_LAST_STATIC == 63);
 
 static SP<Config::Values::IValue> boolValue(const char* name, Config::BOOL def = false) {
     return makeShared<CBoolValue>(name, "", def);
@@ -161,6 +163,7 @@ CWindowRuleEffectContainer::CWindowRuleEffectContainer() : IEffectContainer<eWin
     registerStaticEffect(WINDOW_RULE_EFFECT_NO_GLOW, boolValue("no_glow"));
     registerStaticEffect(WINDOW_RULE_EFFECT_NO_WOBBLE, boolValue("no_wobble"));
     registerStaticEffect(WINDOW_RULE_EFFECT_NO_SHORTCUTS_INHIBIT, boolValue("no_shortcuts_inhibit"));
+    registerStaticEffect(WINDOW_RULE_EFFECT_SHORTCUTS_INHIBIT, boolValue("shortcuts_inhibit"));
     registerStaticEffect(WINDOW_RULE_EFFECT_OPAQUE, boolValue("opaque"));
     registerStaticEffect(WINDOW_RULE_EFFECT_FORCE_RGBX, boolValue("force_rgbx"));
     registerStaticEffect(WINDOW_RULE_EFFECT_SYNC_FULLSCREEN, boolValue("sync_fullscreen"));
@@ -176,4 +179,5 @@ CWindowRuleEffectContainer::CWindowRuleEffectContainer() : IEffectContainer<eWin
     registerStaticEffect(WINDOW_RULE_EFFECT_STAY_FOCUSED, boolValue("stay_focused"));
     registerStaticEffect(WINDOW_RULE_EFFECT_CONFINE_POINTER, boolValue("confine_pointer"));
     registerStaticEffect(WINDOW_RULE_EFFECT_NO_XDG_DRAGS, boolValue("no_xdg_drags"));
+    registerStaticEffect(WINDOW_RULE_EFFECT_DECORATIONS, stringValue("decorations"));
 }
